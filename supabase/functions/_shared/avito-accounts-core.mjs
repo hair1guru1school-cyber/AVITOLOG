@@ -4,6 +4,7 @@ import { createAvitoMessenger, messengerRoute, messengerPagination, messengerBod
 import { createAvitoBidding, createBiddingStore, biddingRoute, requireBiddingScope } from './avito-bidding.mjs';
 import { registerBidWorker } from './avito-bid-worker.mjs';
 import { registerProtectionWorker } from './avito-protection-worker.mjs';
+import { accountStatisticsPeriod, createAccountStatisticsReader, loadAccountStatisticsPeriod } from './avito-account-statistics.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const API = '/api/integrations/avito-accounts';
@@ -738,6 +739,28 @@ export function createAvitoAccountsHandler(options = {}) {
     if (current.credential_version !== row.credential_version) throw fail(409, 'account_changed');
     return { ok: true, account: safeAccount(current, now()), tariff_payment: value };
   }
+  const readStatisticsPeriod = createAccountStatisticsReader({ now });
+  async function periodDetails(row, org, auth, value, request) {
+    const period = accountStatisticsPeriod(value, now());
+    const token = await activeToken(row, org, auth);
+    const guard = async () => {
+      await authenticate(request, org);
+      const current = await getAccount(org, row.id, auth);
+      if (current.status !== 'connected' || current.credential_version !== row.credential_version || current.avito_user_id !== row.avito_user_id) throw fail(409, 'account_changed');
+    };
+    const result = await readStatisticsPeriod({
+      identity: ['personal', org, auth.user.id, row.id, row.credential_version, row.avito_user_id], guard,
+      load: async () => loadAccountStatisticsPeriod(period, async chunk => {
+        await reserve(org, auth.user.id, 'read');
+        const parsed = await requestJson('https://api.avito.ru/stats/v2/accounts/' + row.avito_user_id + '/items', {
+          method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dateFrom: chunk.dateFrom, dateTo: chunk.dateTo, metrics: STATISTICS_METRICS, grouping: 'day', limit: 1000, offset: 0 })
+        }, 'statistics_unavailable', 131072, 8000, value => safeAccountStatistics(value, chunk.dateTo, chunk.dateFrom));
+        return parsed.history;
+      }, guard)
+    }, { dateFrom: period.dateFrom, dateTo: period.dateTo });
+    return { ok: true, account: safeAccount(row, now()), statistics: result.history, fetched_at: result.fetched_at, cached: result.cached };
+  }
   async function details(row, org, auth, statisticsOnly = false) {
     await reserve(org, auth.user.id, 'read');
     if (statisticsOnly) {
@@ -895,6 +918,10 @@ export function createAvitoAccountsHandler(options = {}) {
       if (action && request.method === 'POST') {
         const body = await readSealedBody(rawBody, path, cfg.relaySecret), org = organization(body, url), auth = await authenticate(request, org), row = await getAccount(org, id, auth);
         if (action === 'refresh') {
+          if (body.statistics_period !== undefined) {
+            if (Object.keys(body).sort().join(',') !== 'organization_id,statistics_period') throw fail(400, 'invalid_request');
+            return json(await periodDetails(row, org, auth, body.statistics_period, request));
+          }
           if (body.tariff_payment_only !== undefined && typeof body.tariff_payment_only !== 'boolean') throw fail(400, 'invalid_request');
           return json(await (body.tariff_payment_only === true ? paymentDetails(row, org, auth) : details(row, org, auth)));
         }

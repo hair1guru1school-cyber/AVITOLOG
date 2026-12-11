@@ -1221,6 +1221,7 @@
   }
   function cancelSnapshotRetry() { if (retryTimer !== null) clearTimeout(retryTimer); retryTimer = null; }
   function clearSnapshots(organizationId) {
+    if (state.statisticsController) state.statisticsController.reset();
     closeAccountStackPicker();
     clearAccountBidding();
     cancelSnapshotRetry();
@@ -2284,6 +2285,14 @@
       function valueText(value) { return typeof value === 'number' && Number.isFinite(value) && value >= 0 ? isMoney ? money(value) : metricCount(value) : '-'; }
       var panel = element('section', 'statistics-card');
       panel.dataset.metric = key;
+      panel.setAttribute('role', 'button');
+      panel.setAttribute('aria-label', metric[1] + ': выбрать период и показатели');
+      panel.tabIndex = 0;
+      panel.title = 'Нажмите, чтобы выбрать даты и показатели';
+      panel.addEventListener('click', function () { openAccountStatistics(key); });
+      panel.addEventListener('keydown', function (event) {
+        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openAccountStatistics(key); }
+      });
       panel.appendChild(element('h4', '', metric[2] + ' ' + metric[1]));
       panel.appendChild(element('strong', 'statistics-total', valueText(totals[key])));
       panel.appendChild(element('span', 'statistics-today', 'Сегодня: ' + valueText(validToday ? today[key] : null)));
@@ -2309,6 +2318,37 @@
     });
     var shownSection = period === 'today' ? today : history;
     text('statisticsNote', !validToday && period === 'today' ? unavailable(today) : !validHistory && period === 'month' ? unavailable(history) : (shownSection.stale === true ? 'Сохранена статистика с ' + snapshotDate(shownSection.fetched_at) + '; обновление временно недоступно. ' : '') + 'Расходы — деньги на объявления и услуги, без бонусов; не только аванс. Пропуски API показаны прочерком, не нулём.');
+  }
+  function statisticsTarget() {
+    if (!canManage() || !ready() || !state.session || !state.selectedId) return null;
+    var entry = state.snapshotOrganizationId === state.organizationId && state.snapshots[state.selectedId];
+    var account = entry && entry.payload && entry.payload.account;
+    if (!account || !activeAccount(account)) return null;
+    return {
+      key: JSON.stringify([jwtSubject(state.session.access_token), state.organizationId, authGeneration, state.selectedId, account.source || 'personal', account.id, account.credential_version, account.avito_user_id]),
+      organizationId: state.organizationId, account: account, name: accountName(account)
+    };
+  }
+  function openAccountStatistics(metric) {
+    var target = statisticsTarget();
+    if (!target) { notice('Сначала откройте подключённый аккаунт и дождитесь его данных.', 'info'); return; }
+    if (!window.AvitoAccountStatistics) { notice('Окно статистики ещё не загрузилось. Обновите страницу модуля.', 'info'); return; }
+    if (!state.statisticsController) state.statisticsController = window.AvitoAccountStatistics.create({
+      today: moscowDay,
+      isCurrent: function (context) { var selected = statisticsTarget(); return !!selected && selected.key === context.key; },
+      request: async function (context, from, to) {
+        var selected = statisticsTarget();
+        if (!selected || selected.key !== context.key) throw new Error('Аккаунт изменился. Откройте статистику заново.');
+        var account = context.account;
+        var path = (account.source === 'oauth' ? '/connections/' : '/accounts/') + encodeURIComponent(account.id) + '/refresh';
+        var payload = await api(path, { method: 'POST', invites: account.source === 'oauth', body: { organization_id: context.organizationId, statistics_period: { dateFrom: from, dateTo: to } } });
+        selected = statisticsTarget();
+        if (!selected || selected.key !== context.key || !payload.account || payload.account.id !== account.id || String(payload.account.avito_user_id) !== String(account.avito_user_id)) throw new Error('Аккаунт изменился. Ответ не показан.');
+        return payload;
+      }
+    });
+    var entry = state.snapshots[state.selectedId];
+    state.statisticsController.open(target, entry.payload.overview && entry.payload.overview.history, metric);
   }
   function changeStatisticsPeriod(period) {
     state.statisticsPeriod = period;
@@ -2361,6 +2401,7 @@
     }
   }
   function closeDetails() {
+    if (state.statisticsController) state.statisticsController.close();
     clearAccountBidding();
     state.selectedId = '';
     state.detailGeneration += 1;
@@ -2583,6 +2624,7 @@
     byId('closeDetailsBtn').addEventListener('click', closeDetails);
     byId('statisticsTodayBtn').addEventListener('click', function () { changeStatisticsPeriod('today'); });
     byId('statisticsMonthBtn').addEventListener('click', function () { changeStatisticsPeriod('month'); });
+    byId('statisticsRangeBtn').addEventListener('click', function () { openAccountStatistics(); });
     byId('organizationSelect').addEventListener('change', function () {
       if (state.busy) return;
       state.organizationId = this.value;

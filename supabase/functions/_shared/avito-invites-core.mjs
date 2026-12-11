@@ -5,6 +5,7 @@ import { createAvitoMessenger, messengerRoute, messengerPagination, messengerBod
 import { createAvitoBidding, createBiddingStore, biddingRoute, requireBiddingScope } from './avito-bidding.mjs';
 import { registerBidWorker } from './avito-bid-worker.mjs';
 import { registerProtectionWorker } from './avito-protection-worker.mjs';
+import { accountStatisticsPeriod, createAccountStatisticsReader, loadAccountStatisticsPeriod } from './avito-account-statistics.mjs';
 import { signAccountRelayRequest, accountStatisticsRange, unavailableAccountHistory, safeAccountStatistics, readAccountMetadataPages, readAccountListingSummary, createProviderReadDiagnostic } from './avito-accounts-core.mjs';
 
 const API = '/api/integrations/avito-invites';
@@ -377,6 +378,29 @@ export function createAvitoInvitesHandler(options = {}) {
     } finally { await store.releaseRenewal({ p_organization_id: org, p_connection_id: row.id, p_actor_id: auth.user.id, p_claim_id: claimId }).catch(() => {}); }
   }
   const metricError = error => error.code === 'permission_denied' ? 'permission_denied' : error.code === 'try_later' ? 'rate_limited' : 'provider_unavailable';
+  const readStatisticsPeriod = createAccountStatisticsReader({ now });
+  async function periodDetails(row, org, auth, value, request) {
+    const period = accountStatisticsPeriod(value, now());
+    if (!row.scopes?.includes('stats:read')) throw fail(403, 'statistics_scope_required');
+    const token = await activeToken(row, org, auth);
+    const guard = async () => {
+      await authenticate(request, org);
+      const current = await get(org, row.id);
+      if (current.status !== 'connected' || current.credential_version !== row.credential_version || current.avito_user_id !== row.avito_user_id || !current.scopes?.includes('stats:read')) throw fail(409, 'account_changed');
+    };
+    const result = await readStatisticsPeriod({
+      identity: ['oauth', org, auth.user.id, row.id, row.credential_version, row.avito_user_id], guard,
+      load: async () => loadAccountStatisticsPeriod(period, async chunk => {
+        await reserve(org, auth.user.id, 'read');
+        const parsed = await requestJson('https://api.avito.ru/stats/v2/accounts/' + row.avito_user_id + '/items', {
+          method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ dateFrom: chunk.dateFrom, dateTo: chunk.dateTo, metrics: ['views', 'contacts', 'contactsShowPhone', 'contactsMessenger', 'favorites', 'spending'], grouping: 'day', limit: 1000, offset: 0 })
+        }, 'statistics_unavailable', 131072, 8000, undefined, value => safeAccountStatistics(value, chunk.dateTo, chunk.dateFrom));
+        return parsed.history;
+      }, guard)
+    }, { dateFrom: period.dateFrom, dateTo: period.dateTo });
+    return { ok: true, account: safeConnection(row, now()), statistics: result.history, fetched_at: result.fetched_at, cached: result.cached };
+  }
   async function overview(row, org, auth, token, statisticsOnly = false) {
     const date = dateFor(now()), baseKey = org + ':' + row.id + ':' + row.credential_version + ':' + date;
     const project = value => {
@@ -631,6 +655,10 @@ export function createAvitoInvitesHandler(options = {}) {
       if (!match || !UUID.test(match[1])) throw fail(404, 'not_found');
       const row = await get(org, match[1]);
       if ((!match[2] && request.method === 'GET') || match[2] === 'refresh' && request.method === 'POST') {
+        if (match[2] === 'refresh' && body.statistics_period !== undefined) {
+          if (Object.keys(body).sort().join(',') !== 'organization_id,statistics_period') throw fail(400, 'invalid_request');
+          return json(await periodDetails(row, org, auth, body.statistics_period, request));
+        }
         if (body.tariff_payment_only !== undefined && typeof body.tariff_payment_only !== 'boolean') throw fail(400, 'invalid_request');
         const statisticsFlags = url.searchParams.getAll('ads_stats');
         if (statisticsFlags.length && (request.method !== 'GET' || statisticsFlags.length !== 1 || statisticsFlags[0] !== '1')) throw fail(400, 'invalid_request');
