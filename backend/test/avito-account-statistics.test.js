@@ -24,7 +24,7 @@ async function harness(source, options = {}) {
   const calls = [], reserves = [];
   let role = 'owner';
   const get = async (org, id) => org === ORG && id === ACCOUNT ? { ...row, scopes: row.scopes.slice() } : null;
-  const store = source === 'personal' ? { getAccount: get, async getSecrets() { return { credential_version: row.credential_version, encrypted_payload: encrypted }; }, async reserve(...args) { reserves.push(args); return !options.rateLimit; } } : { get, async secrets() { return { encrypted_tokens: encrypted }; }, async reserve(value) { reserves.push(value); return !options.rateLimit; } };
+  const store = source === 'personal' ? { getAccount: get, async getSecrets() { return { credential_version: row.credential_version, encrypted_payload: encrypted }; }, async reserve(...args) { reserves.push(args); return !options.rateLimit && !(options.readLimit && args[2] === 'read'); } } : { get, async secrets() { return { encrypted_tokens: encrypted }; }, async reserve(value) { reserves.push(value); return !options.rateLimit && !(options.readLimit && value.p_action === 'read'); } };
   const fetch = async (input, init) => {
     const url = new URL(input);
     if (url.origin === env.SUPABASE_URL) {
@@ -98,6 +98,30 @@ for (const source of ['personal', 'oauth']) {
   test(source + ' drops results after credentials change during fetch', async () => {
     const h = await harness(source, { provider({ row }) { row.credential_version = source === 'personal' ? ACCOUNT : 2; return response(providerData()); } });
     assert.equal((await h.request()).status, 409);
+  });
+  test(source + ' screenshot period works when background read quota is exhausted', async () => {
+    const h = await harness(source, { readLimit: true });
+    const result = await h.request({ dateFrom: '2026-10-26', dateTo: '2026-12-11' });
+    assert.equal(result.status, 200, JSON.stringify(result.value));
+    assert.equal(result.value.statistics.days.length, 47); assert.equal(result.value.statistics.totals.views, 188);
+    assert.equal(h.calls.length, 2);
+    for (const reservation of h.reserves) {
+      assert.equal(source === 'personal' ? reservation[2] : reservation.p_action, 'statistics');
+      assert.equal(source === 'personal' ? reservation[3] : reservation.p_connection_id, ACCOUNT);
+    }
+  });
+  test(source + ' retry reuses successful historical chunks after a later chunk failed', async () => {
+    let failed = false;
+    const h = await harness(source, { provider({ calls }) {
+      const body = calls.at(-1);
+      if (body.dateFrom === '2026-11-26' && !failed) { failed = true; return response({}, 429); }
+      return response(providerData(body.dateFrom, body.dateTo));
+    } });
+    const selected = { dateFrom: '2026-10-26', dateTo: '2026-12-11' };
+    assert.equal((await h.request(selected)).status, 429);
+    assert.equal((await h.request(selected)).status, 200);
+    assert.equal(h.calls.filter(body => body.dateFrom === '2026-10-26').length, 1);
+    assert.equal(h.calls.filter(body => body.dateFrom === '2026-11-26').length, 2);
   });
   test(source + ' provider failure not cached and rate limit respected', async () => {
     const h = await harness(source, { provider() { return response({}, 503); } });

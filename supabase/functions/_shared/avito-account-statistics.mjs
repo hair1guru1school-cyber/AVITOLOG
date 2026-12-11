@@ -33,8 +33,9 @@ export async function loadAccountStatisticsPeriod(period, load, guard) {
   return { available: true, dateFrom: period.dateFrom, dateTo: period.dateTo, timezone: 'Europe/Moscow', days, totals };
 }
 
-export function createAccountStatisticsReader({ now = Date.now } = {}) {
+export function createAccountStatisticsReader({ now = Date.now, split = false } = {}) {
   const cache = new Map(), pending = new Map();
+  const chunks = split ? createAccountStatisticsReader({ now }) : null;
   return async function read(context, value) {
     const period = accountStatisticsPeriod(value, now());
     const key = JSON.stringify([...context.identity, period.dateFrom, period.dateTo]);
@@ -43,7 +44,9 @@ export function createAccountStatisticsReader({ now = Date.now } = {}) {
     if (saved && saved.expires > now()) { await context.guard(); return { ...saved.result, cached: true }; }
     if (pending.has(key)) { const result = await pending.get(key); await context.guard(); return { ...result, cached: true }; }
     const task = (async () => {
-      const history = await context.load(period);
+      const history = chunks
+        ? await loadAccountStatisticsPeriod(period, async chunk => (await chunks(context, chunk)).history, context.guard)
+        : await context.load(period);
       await context.guard();
       const result = { history, fetched_at: new Date(now()).toISOString(), cached: false };
       const today = new Date(now() + 10800000).toISOString().slice(0, 10);
