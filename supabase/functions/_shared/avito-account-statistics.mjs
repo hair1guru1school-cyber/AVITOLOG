@@ -11,31 +11,19 @@ export function accountStatisticsPeriod(value, time = Date.now()) {
   return { dateFrom, dateTo, days };
 }
 
-export async function loadAccountStatisticsPeriod(period, load, guard) {
-  const days = [];
-  const start = Date.parse(period.dateFrom + 'T00:00:00Z');
-  // The existing provider relay accepts at most 31 dates per read.
-  for (let offset = 0; offset < period.days; offset += 31) {
-    await guard();
-    const dateFrom = new Date(start + offset * DAY).toISOString().slice(0, 10);
-    const dateTo = new Date(start + Math.min(offset + 30, period.days - 1) * DAY).toISOString().slice(0, 10);
-    const history = await load({ dateFrom, dateTo });
-    await guard();
-    if (history.available !== true) throw failure(502, 'statistics_unavailable');
-    days.push(...history.days);
+export async function reserveStatisticsPeriod(reserve, guard, { wait = ms => new Promise(resolve => setTimeout(resolve, ms)), maxWait = 60000 } = {}) {
+  await guard();
+  for (let attempt = 0; ; attempt++) {
+    try { await reserve(); await guard(); return; }
+    catch (error) {
+      if (error.status !== 429 || error.code !== 'try_later' || attempt >= Math.floor(maxWait / 2000)) throw error;
+      await wait(2000);
+    }
   }
-  const totals = {};
-  for (const metric of ['views', 'contacts', 'contactsShowPhone', 'contactsMessenger', 'favorites', 'spending']) {
-    const present = days.every(day => typeof day[metric] === 'number' && Number.isFinite(day[metric]) && day[metric] >= 0);
-    const sum = present ? days.reduce((value, day) => value + day[metric], 0) : null;
-    totals[metric] = sum !== null && Number.isFinite(sum) && sum <= Number.MAX_SAFE_INTEGER ? sum : null;
-  }
-  return { available: true, dateFrom: period.dateFrom, dateTo: period.dateTo, timezone: 'Europe/Moscow', days, totals };
 }
 
-export function createAccountStatisticsReader({ now = Date.now, split = false } = {}) {
+export function createAccountStatisticsReader({ now = Date.now } = {}) {
   const cache = new Map(), pending = new Map();
-  const chunks = split ? createAccountStatisticsReader({ now }) : null;
   return async function read(context, value) {
     const period = accountStatisticsPeriod(value, now());
     const key = JSON.stringify([...context.identity, period.dateFrom, period.dateTo]);
@@ -44,9 +32,7 @@ export function createAccountStatisticsReader({ now = Date.now, split = false } 
     if (saved && saved.expires > now()) { await context.guard(); return { ...saved.result, cached: true }; }
     if (pending.has(key)) { const result = await pending.get(key); await context.guard(); return { ...result, cached: true }; }
     const task = (async () => {
-      const history = chunks
-        ? await loadAccountStatisticsPeriod(period, async chunk => (await chunks(context, chunk)).history, context.guard)
-        : await context.load(period);
+      const history = await context.load(period);
       await context.guard();
       const result = { history, fetched_at: new Date(now()).toISOString(), cached: false };
       const today = new Date(now() + 10800000).toISOString().slice(0, 10);

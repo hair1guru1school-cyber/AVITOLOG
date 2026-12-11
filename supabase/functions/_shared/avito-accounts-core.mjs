@@ -4,7 +4,7 @@ import { createAvitoMessenger, messengerRoute, messengerPagination, messengerBod
 import { createAvitoBidding, createBiddingStore, biddingRoute, requireBiddingScope } from './avito-bidding.mjs';
 import { registerBidWorker } from './avito-bid-worker.mjs';
 import { registerProtectionWorker } from './avito-protection-worker.mjs';
-import { accountStatisticsPeriod, createAccountStatisticsReader } from './avito-account-statistics.mjs';
+import { accountStatisticsPeriod, createAccountStatisticsReader, reserveStatisticsPeriod } from './avito-account-statistics.mjs';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-5][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const API = '/api/integrations/avito-accounts';
@@ -739,7 +739,7 @@ export function createAvitoAccountsHandler(options = {}) {
     if (current.credential_version !== row.credential_version) throw fail(409, 'account_changed');
     return { ok: true, account: safeAccount(current, now()), tariff_payment: value };
   }
-  const readStatisticsPeriod = createAccountStatisticsReader({ now, split: true });
+  const readStatisticsPeriod = createAccountStatisticsReader({ now });
   async function periodDetails(row, org, auth, value, request) {
     const period = accountStatisticsPeriod(value, now());
     const token = await activeToken(row, org, auth);
@@ -751,7 +751,7 @@ export function createAvitoAccountsHandler(options = {}) {
     const result = await readStatisticsPeriod({
       identity: ['personal', org, auth.user.id, row.id, row.credential_version, row.avito_user_id], guard,
       load: async chunk => {
-        await reserve(org, auth.user.id, 'statistics', row.id);
+        await reserveStatisticsPeriod(() => reserve(org, auth.user.id, 'statistics', row.id), guard, options.statisticsWait);
         const parsed = await requestJson('https://api.avito.ru/stats/v2/accounts/' + row.avito_user_id + '/items', {
           method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
           body: JSON.stringify({ dateFrom: chunk.dateFrom, dateTo: chunk.dateTo, metrics: STATISTICS_METRICS, grouping: 'day', limit: 1000, offset: 0 })

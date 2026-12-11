@@ -5,7 +5,7 @@ import { createAvitoMessenger, messengerRoute, messengerPagination, messengerBod
 import { createAvitoBidding, createBiddingStore, biddingRoute, requireBiddingScope } from './avito-bidding.mjs';
 import { registerBidWorker } from './avito-bid-worker.mjs';
 import { registerProtectionWorker } from './avito-protection-worker.mjs';
-import { accountStatisticsPeriod, createAccountStatisticsReader } from './avito-account-statistics.mjs';
+import { accountStatisticsPeriod, createAccountStatisticsReader, reserveStatisticsPeriod } from './avito-account-statistics.mjs';
 import { signAccountRelayRequest, accountStatisticsRange, unavailableAccountHistory, safeAccountStatistics, readAccountMetadataPages, readAccountListingSummary, createProviderReadDiagnostic } from './avito-accounts-core.mjs';
 
 const API = '/api/integrations/avito-invites';
@@ -378,7 +378,7 @@ export function createAvitoInvitesHandler(options = {}) {
     } finally { await store.releaseRenewal({ p_organization_id: org, p_connection_id: row.id, p_actor_id: auth.user.id, p_claim_id: claimId }).catch(() => {}); }
   }
   const metricError = error => error.code === 'permission_denied' ? 'permission_denied' : error.code === 'try_later' ? 'rate_limited' : 'provider_unavailable';
-  const readStatisticsPeriod = createAccountStatisticsReader({ now, split: true });
+  const readStatisticsPeriod = createAccountStatisticsReader({ now });
   async function periodDetails(row, org, auth, value, request) {
     const period = accountStatisticsPeriod(value, now());
     if (!row.scopes?.includes('stats:read')) throw fail(403, 'statistics_scope_required');
@@ -391,7 +391,7 @@ export function createAvitoInvitesHandler(options = {}) {
     const result = await readStatisticsPeriod({
       identity: ['oauth', org, auth.user.id, row.id, row.credential_version, row.avito_user_id], guard,
       load: async chunk => {
-        await reserve(org, auth.user.id, 'statistics', row.id);
+        await reserveStatisticsPeriod(() => reserve(org, auth.user.id, 'statistics', row.id), guard, options.statisticsWait);
         const parsed = await requestJson('https://api.avito.ru/stats/v2/accounts/' + row.avito_user_id + '/items', {
           method: 'POST', headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
           body: JSON.stringify({ dateFrom: chunk.dateFrom, dateTo: chunk.dateTo, metrics: ['views', 'contacts', 'contactsShowPhone', 'contactsMessenger', 'favorites', 'spending'], grouping: 'day', limit: 1000, offset: 0 })

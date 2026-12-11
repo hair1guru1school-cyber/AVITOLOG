@@ -44,7 +44,7 @@ async function harness(source, options = {}) {
     const globals = { crypto: require('node:crypto').webcrypto, structuredClone, fetch: globalThis.fetch, Request, Response, Headers, URL, URLSearchParams, TextEncoder, TextDecoder, Uint8Array, ArrayBuffer, AbortController, AbortSignal, DOMException, atob, btoa, setTimeout, clearTimeout, setInterval, clearInterval, console: { info() {}, warn() {} }, Deno: { env: { get() {} }, serve() {} } };
     factory = vm.runInNewContext(fs.readFileSync(path.join(process.env.ACCOUNT_STATISTICS_EDGES, name + '.ts'), 'utf8') + '\n' + factory.name, globals);
   }
-  const handler = factory({ env, store, fetch, now: () => NOW });
+  const handler = factory({ env, store, fetch, now: () => NOW, statisticsWait: { maxWait: 0 } });
   async function request(value = period, extra = {}) {
     const route = '/api/integrations/' + (source === 'personal' ? 'avito-accounts/accounts' : 'avito-invites/connections') + '/' + ACCOUNT + '/refresh';
     const body = JSON.stringify(await (source === 'personal' ? accounts.sealAccountRequest : invites.sealInviteRequest)({ organization_id: ORG, statistics_period: value, ...extra }, env.AVITO_RELAY_SECRET, route));
@@ -72,6 +72,16 @@ test('bounded reader coalesces, expires, separates identities and rechecks acces
   time += 60001; await read(context, period); assert.equal(count, 3);
   allowed = false; await assert.rejects(read(context, period), /revoked/);
 });
+test('historical admission waits for a shared API slot without sending provider requests', async () => {
+  const { reserveStatisticsPeriod } = await load('avito-account-statistics.mjs');
+  let calls = 0, waits = 0, guards = 0;
+  const busy = () => Object.assign(Error('try_later'), { code: 'try_later', status: 429 });
+  await reserveStatisticsPeriod(async () => { if (++calls < 3) throw busy(); }, async () => { guards++; }, { maxWait: 4000, wait: async milliseconds => { assert.equal(milliseconds, 2000); waits++; } });
+  assert.equal(calls, 3); assert.equal(waits, 2); assert.equal(guards, 2);
+  await assert.rejects(reserveStatisticsPeriod(async () => { throw busy(); }, async () => {}, { maxWait: 0 }), { code: 'try_later' });
+  let revoked = false;
+  await assert.rejects(reserveStatisticsPeriod(async () => { if (!revoked) throw busy(); }, async () => { if (revoked) throw Error('revoked'); }, { maxWait: 2000, wait: async () => { revoked = true; } }), /revoked/);
+});
 for (const source of ['personal', 'oauth']) {
   test(source + ' custom period, normalized rubles, null gaps, guarded cache and no overview writes', async () => {
     const h = await harness(source);
@@ -88,12 +98,12 @@ for (const source of ['personal', 'oauth']) {
     assert.equal((await h.request({ ...period, dateTo: '2026-12-12' })).status, 400);
     assert.equal((await h.request(period, { statistics_only: true })).status, 400); assert.equal(h.calls.length, 0);
   });
-  test(source + ' 93 days use three relay-compatible reads without losing daily totals', async () => {
+  test(source + ' 93 days use a single provider request, respecting one-per-minute API quota', async () => {
     const h = await harness(source);
     const result = await h.request({ dateFrom: '2026-09-10', dateTo: '2026-12-11' });
-    assert.equal(result.status, 200, JSON.stringify(result.value)); assert.equal(h.calls.length, 3);
+    assert.equal(result.status, 200, JSON.stringify(result.value)); assert.equal(h.calls.length, 1);
     assert.equal(result.value.statistics.days.length, 93); assert.equal(result.value.statistics.totals.views, 372);
-    for (const body of h.calls) assert.ok(Date.parse(body.dateTo) - Date.parse(body.dateFrom) <= 30 * 86400000);
+    assert.equal(h.calls[0].dateFrom, '2026-09-10'); assert.equal(h.calls[0].dateTo, '2026-12-11');
   });
   test(source + ' drops results after credentials change during fetch', async () => {
     const h = await harness(source, { provider({ row }) { row.credential_version = source === 'personal' ? ACCOUNT : 2; return response(providerData()); } });
@@ -104,24 +114,11 @@ for (const source of ['personal', 'oauth']) {
     const result = await h.request({ dateFrom: '2026-10-26', dateTo: '2026-12-11' });
     assert.equal(result.status, 200, JSON.stringify(result.value));
     assert.equal(result.value.statistics.days.length, 47); assert.equal(result.value.statistics.totals.views, 188);
-    assert.equal(h.calls.length, 2);
+    assert.equal(h.calls.length, 1);
     for (const reservation of h.reserves) {
       assert.equal(source === 'personal' ? reservation[2] : reservation.p_action, 'statistics');
       assert.equal(source === 'personal' ? reservation[3] : reservation.p_connection_id, ACCOUNT);
     }
-  });
-  test(source + ' retry reuses successful historical chunks after a later chunk failed', async () => {
-    let failed = false;
-    const h = await harness(source, { provider({ calls }) {
-      const body = calls.at(-1);
-      if (body.dateFrom === '2026-11-26' && !failed) { failed = true; return response({}, 429); }
-      return response(providerData(body.dateFrom, body.dateTo));
-    } });
-    const selected = { dateFrom: '2026-10-26', dateTo: '2026-12-11' };
-    assert.equal((await h.request(selected)).status, 429);
-    assert.equal((await h.request(selected)).status, 200);
-    assert.equal(h.calls.filter(body => body.dateFrom === '2026-10-26').length, 1);
-    assert.equal(h.calls.filter(body => body.dateFrom === '2026-11-26').length, 2);
   });
   test(source + ' provider failure not cached and rate limit respected', async () => {
     const h = await harness(source, { provider() { return response({}, 503); } });
