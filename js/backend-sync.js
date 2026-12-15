@@ -151,7 +151,7 @@
       value: String(data.value == null ? '' : data.value),
       previousValue: String(data.previousValue == null ? '' : data.previousValue),
       scope: String(data.scope || ''),
-      ts: ts
+      ts: ts, cashStartedAt: Number(data.cashStartedAt || ts)
     };
   }
   function readPendingPayloadCached(key, shadowRows) {
@@ -180,14 +180,14 @@
     var rows = shadowRows || await readShadowLiveAll();
     return readPendingPayloadCached(key, rows);
   }
-  function rememberPendingPayload(key, value, previousValue) {
+  function rememberPendingPayload(key, value, previousValue, cashStartedAt) {
     if (!key) return;
     var raw = JSON.stringify({
       key: String(key),
       value: String(value == null ? '' : value),
       previousValue: String(previousValue == null ? '' : previousValue),
       scope: pendingWriteScope(),
-      ts: Date.now()
+      ts: Date.now(), cashStartedAt: Number(cashStartedAt || 0)
     });
     var pKey = pendingPayloadKey(key);
     try { sessionStorage.setItem(pKey, raw); } catch (eSession) {}
@@ -550,9 +550,85 @@
     var known = Number(appliedRevisions[key] || 0);
     return !!rev && !!known && rev <= known;
   }
-  async function writeKey(key, value, scope) {
+  function isGuardedCashKey(key) {
+    return /^avitolog_assets_(?:my|sasha|base)_v2(?:_sasha)?(?:_month_\d{4}-\d{2})?$/.test(key);
+  }
+  async function cashCas(checks, edits, scope, month) {
+    if (!scope || scope !== pendingWriteScope() || checks.some(function(check) { return !isGuardedCashKey(check.key) || !isCurrentProfileWritableKey(check.key); })) {
+      throw new Error('Контекст кассы изменился');
+    }
+    var response = await authFetch(cfg.url + '/rest/v1/rpc/avitolog_cash_cas_v1', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ p_sasha: window.AVITOLOG_KEY_SUFFIX === '_sasha',
+        p_owner_edit: !!isSashaOwnerEditing(), p_checks: checks, p_edits: edits, p_roll_month: month || null })
+    }, scope);
+    if (!response.ok) throw new Error(response.status === 409
+      ? 'Касса изменилась на сервере; черновик сохранён'
+      : 'Сервер не подтвердил запись кассы (HTTP ' + response.status + ')');
+    var result = await response.json();
+    if (scope !== pendingWriteScope() || !Array.isArray(result) || result.length !== edits.length ||
+        new Set(result.map(function(row) { return row.storage_key; })).size !== edits.length ||
+        result.some(function(row) { return !Number.isSafeInteger(row.revision) || row.revision < 1 ||
+          !edits.some(function(edit) { return row.storage_key === edit.key; }); })) {
+      throw new Error('Не удалось подтвердить версию кассы');
+    }
+    return result;
+  }
+  function cashBusinessMonth(stamp) {
+    var d=new Date(stamp-5*60*60*1000);
+    var p=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/Moscow',year:'numeric',month:'2-digit'}).formatToParts(d);
+    return p.find(function(x){return x.type==='year';}).value+'-'+p.find(function(x){return x.type==='month';}).value;
+  }
+  function cashLiveKey(key) { return /^avitolog_assets_(?:my|sasha)_v2(?:_sasha)?$/.test(key); }
+  async function writeKey(key, value, scope, previousValue, cashStartedAt) {
     if (serverOnlyMode && isSashaScopedKey(key) && !canWriteSashaProfile()) throw new Error('Профиль Саши открыт только для просмотра; его данные не изменены');
     if (serverOnlyMode && !scope) scope = pendingWriteScope();
+    if (isGuardedCashKey(key)) {
+      if (!serverOnlyMode || !scope || !isCurrentProfileWritableKey(key)) throw new Error('Запись кассы требует подключения к серверу');
+      if (typeof previousValue !== 'string') throw new Error('Перезагрузите кассу и повторите изменение; исходная версия неизвестна');
+      var rows = await readRemote(), current = rows.find(function(row) { return row.storage_key === key; });
+      if (scope !== pendingWriteScope()) throw new Error('Контекст кассы изменился');
+      if (cashLiveKey(key)) {
+        var month = cashBusinessMonth(Date.now());
+        if (!cashStartedAt || cashBusinessMonth(cashStartedAt)!==month) throw new Error('Черновик кассы из другого месяца. Проверьте его вручную; он не был потерян.');
+        var snapshotKey=key+'_month_'+month;
+        var legacyDraft=pendingWrites[snapshotKey];
+        if (writeInFlight[snapshotKey] || statePatchLocks[snapshotKey] ||
+            legacyDraft && (!pendingWriteMatchesScope(legacyDraft) || legacyDraft.value!==value)) {
+          throw new Error('Есть отдельный несохранённый черновик снимка кассы.');
+        }
+        var monthly=rows.find(function(row) { return row.storage_key===snapshotKey; });
+        var currentText=current ? current.value_text : '';
+        var monthlyText=monthly ? monthly.value_text : '';
+        function clearLegacyIfConfirmed() {
+          if (!legacyDraft || pendingWrites[snapshotKey]!==legacyDraft) return;
+          clearTimeout(timers[snapshotKey]); delete timers[snapshotKey]; delete pendingWrites[snapshotKey];
+          clearDirty(snapshotKey); clearPendingPayload(snapshotKey);
+        }
+        if (currentText===value && monthlyText===value) { clearLegacyIfConfirmed(); return current; }
+        if (currentText!==previousValue || monthly && monthlyText!==previousValue && monthlyText!==value) {
+          throw new Error('Касса или снимок изменились на сервере; черновик сохранён');
+        }
+        statePatchLocks[snapshotKey]=true;
+        try {
+          var pair=await cashCas([{key:key,revision:current ? current.revision : 0},{key:snapshotKey,revision:monthly ? monthly.revision : 0}],
+            [{key:key,value:String(value)},{key:snapshotKey,value:String(value)}],scope);
+          var ack=pair.find(function(row){return row.storage_key===key;});
+          var monthAck=pair.find(function(row){return row.storage_key===snapshotKey;});
+          rememberRevision(key,ack.revision);
+          clearLegacyIfConfirmed();
+          if (!pendingWrites[snapshotKey] && Number(appliedRevisions[snapshotKey] || 0)<=monthAck.revision) {
+            rememberRevision(snapshotKey,monthAck.revision);applyStorageValue(snapshotKey,value);
+          }
+          return ack;
+        } finally { delete statePatchLocks[snapshotKey]; if (pendingWrites[snapshotKey]) schedulePendingWrite(snapshotKey,0); }
+      }
+      if (current && current.value_text === value) return current; // duplicate ack
+      if ((current ? current.value_text : '') !== previousValue) throw new Error('Касса изменилась на сервере; черновик сохранён');
+      var saved = await cashCas([{key:key,revision:current ? current.revision : 0}], [{key:key,value:String(value)}], scope);
+      rememberRevision(key,saved[0].revision);
+      return saved[0];
+    }
     var response = await authFetch(cfg.url + '/rest/v1/rpc/' + (isSashaOwnerEditing() && isSashaScopedKey(key) ? 'upsert_sasha_owner_state' : 'upsert_frontend_state'), {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ p_key: key, p_value: String(value == null ? '' : value) })
@@ -563,6 +639,7 @@
     return result;
   }
   function writeKeyKeepalive(key, value) {
+    if (isGuardedCashKey(key)) return false; // browser drafts survive reload; never POST blindly
     try {
       if (serverOnlyMode && isSashaScopedKey(key) && !canWriteSashaProfile()) return false;
       var data = sessionData();
@@ -1153,7 +1230,7 @@
     var retryDelay = 0;
     var task = prepareValueForWrite(key, pending.value, pending.previousValue, pending.scope).then(function (prepared) {
       if (!pendingWriteMatchesScope(pending)) return null;
-      return writeKey(key, prepared, pending.scope).then(function (result) {
+      return writeKey(key, prepared, pending.scope, pending.previousValue, pending.cashStartedAt || pending.ts).then(function (result) {
         return { result: result, prepared: prepared };
       });
     }).then(function (payload) {
@@ -1173,7 +1250,7 @@
           else if (isClientsStorageKey(key)) nextPending.value = mergeClientsValue(confirmed, pending.value, nextPending.value);
           else if (isGoalsStorageKey(key)) nextPending.value = mergeGoalsValue(confirmed, pending.value, nextPending.value);
           nextPending.previousValue = confirmed;
-          rememberPendingPayload(key, nextPending.value, nextPending.previousValue);
+          rememberPendingPayload(key, nextPending.value, nextPending.previousValue, nextPending.cashStartedAt || nextPending.ts);
           applyStorageValue(key, confirmed, nextPending.value);
         }
         shouldWriteNext = true;
@@ -1230,8 +1307,9 @@
     if (!enabled && !serverOnlyMode) return;
     var earlierPending = pendingWrites[key];
     if (earlierPending && pendingWriteMatchesScope(earlierPending)) previousValue = earlierPending.previousValue;
-    pendingWrites[key] = { value: String(value == null ? '' : value), previousValue: String(previousValue == null ? '' : previousValue), scope: scope, ts: Date.now() };
-    rememberPendingPayload(key, value, previousValue);
+    var cashStartedAt = earlierPending && pendingWriteMatchesScope(earlierPending) && (earlierPending.cashStartedAt || earlierPending.ts) || Date.now();
+    pendingWrites[key] = { value: String(value == null ? '' : value), previousValue: String(previousValue == null ? '' : previousValue), scope: scope, ts: Date.now(), cashStartedAt: cashStartedAt };
+    rememberPendingPayload(key, value, previousValue, cashStartedAt);
     markDirty(key);
     setStatus('Supabase: сохраняю ' + writeLabelForKey(key) + '...', false, key);
     if (serverOnlyMode && !initialSyncReady) return;
@@ -1279,6 +1357,42 @@
     }
     return rows;
   }
+  var cashRolloverInFlight = false;
+  window.__avitologCashRollover = async function (contextOk, plan) {
+    if (cashRolloverInFlight || !serverOnlyMode || !initialSyncReady || isServerOnlySashaViewer() ||
+        typeof contextOk !== 'function' || !contextOk() || typeof plan !== 'function') return false;
+    var scope = pendingWriteScope();
+    if (!scope) return false;
+    cashRolloverInFlight = true;
+    var locked = [], changed = [];
+    function safe() { return scope === pendingWriteScope() && contextOk(); }
+    function busy(key) { return !!(pendingWrites[key] || writeInFlight[key] || statePatchLocks[key]); }
+    try {
+      var ready = await authFetch(cfg.url + '/rest/v1/rpc/avitolog_cash_rollover_ready_v1', { method: 'POST',
+        headers: { 'Content-Type':'application/json' }, body: '{}' }, scope);
+      if (!ready.ok || !safe()) return false;
+      var month = await ready.json();
+      if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(month)) return false;
+      var rows = await readRemote();
+      if (!safe()) return false;
+      var task = plan(rows, month);
+      if (!task || !task.edits.length || task.checks.some(function(check) { return busy(check.key); })) return false;
+      locked = task.checks.map(function(check) { statePatchLocks[check.key] = true; return check.key; });
+      var confirmed = await cashCas(task.checks, task.edits, scope, month);
+      if (!safe()) return false; // server acknowledged; next profile read refreshes
+      confirmed.forEach(function(row) {
+        if (pendingWrites[row.storage_key] || Number(appliedRevisions[row.storage_key] || 0) > row.revision) return;
+        rememberRevision(row.storage_key,row.revision);
+        applyStorageValue(row.storage_key,task.edits.find(function(e) { return e.key === row.storage_key; }).value);
+        changed.push(row.storage_key);
+      });
+      refreshOpenScreensAfterRemoteApply(changed,[]);
+      return true;
+    } finally {
+      locked.forEach(function(key) { delete statePatchLocks[key]; if (pendingWrites[key]) schedulePendingWrite(key,0); });
+      cashRolloverInFlight = false;
+    }
+  };
   async function ensureSashaTeamMember() {
     if (window.AVITOLOG_BACKEND_PREVIEW) return;
     var data = sessionData();
@@ -1432,7 +1546,7 @@
       var mergedFallbackKeys = [];
       for (var mw = 0; mw < mergedWrites.length; mw++) {
         var preparedMerged = await prepareValueForWrite(mergedWrites[mw].key, mergedWrites[mw].value, mergedWrites[mw].previousValue || '', mergedWrites[mw].scope);
-        await writeKey(mergedWrites[mw].key, preparedMerged, mergedWrites[mw].scope);
+        await writeKey(mergedWrites[mw].key, preparedMerged, mergedWrites[mw].scope, mergedWrites[mw].previousValue);
         mergedAppliedKeys.push(mergedWrites[mw].key);
         if (!applyStorageValue(mergedWrites[mw].key, preparedMerged)) mergedFallbackKeys.push(mergedWrites[mw].key);
         clearDirty(mergedWrites[mw].key);
@@ -1654,11 +1768,34 @@
   };
   window.__avitologBackendRestoreHistory = async function (key, auditId) {
     var storageKey = String(key || 'avitolog_clients_sasha');
+    var scope = pendingWriteScope(), archiveBefore = null;
+    if (isGuardedCashKey(storageKey)) {
+      if (!serverOnlyMode || !initialSyncReady || !scope || !isCurrentProfileWritableKey(storageKey)) throw new Error('Восстановление кассы недоступно в этом профиле');
+      var match = storageKey.match(/_month_(\d{4}-\d{2})$/);
+      var ym=cashBusinessMonth(Date.now());
+      if (!match || match[1] >= ym) throw new Error('Можно восстановить только закрытый архив. Текущая касса и база выбора не меняются.');
+      if (pendingWrites[storageKey] || writeInFlight[storageKey] || statePatchLocks[storageKey]) throw new Error('Дождитесь окончания записи архива');
+      var current = (await readRemote()).find(function(row){return row.storage_key===storageKey;});
+      if (!current || scope !== pendingWriteScope()) throw new Error('Архив ещё не загружен или профиль изменился');
+      archiveBefore = current;
+    }
     var rows = await window.__avitologBackendHistory(storageKey, 100);
     var hit = rows.find(function(row) { return String(row.audit_id) === String(auditId); });
     if (!hit || !hit.value_text) throw new Error('Версия не найдена: ' + auditId);
-    await writeKey(storageKey, hit.value_text);
-    localStorage.setItem(storageKey, hit.value_text);
+    if (archiveBefore) {
+      if (scope !== pendingWriteScope() || pendingWrites[storageKey] || writeInFlight[storageKey] || statePatchLocks[storageKey]) throw new Error('Архив или профиль изменился');
+      statePatchLocks[storageKey]=true;
+      try {
+        var saved=await cashCas([{key:storageKey,revision:archiveBefore.revision}],[{key:storageKey,value:hit.value_text}],scope);
+        if (scope === pendingWriteScope() && !pendingWrites[storageKey]) {
+          rememberRevision(storageKey,saved[0].revision);
+          applyStorageValue(storageKey,hit.value_text);
+        }
+      } finally { delete statePatchLocks[storageKey]; if (pendingWrites[storageKey]) schedulePendingWrite(storageKey,0); }
+    } else {
+      await writeKey(storageKey, hit.value_text);
+      localStorage.setItem(storageKey, hit.value_text);
+    }
     refreshOpenScreensAfterRemoteApply([storageKey]);
     return { ok: true, key: storageKey, audit_id: hit.audit_id, score: hit.score };
   };
@@ -1844,7 +1981,7 @@
     }
     var byKey = {};
     function addRecord(key, value, priority) {
-      if (!key || !isAllowed(key) || !isCurrentProfileWritableKey(key)) return;
+      if (!key || !isAllowed(key) || !isCurrentProfileWritableKey(key) || isGuardedCashKey(key)) return;
       value = value || '';
       var score = profileValueScore(key, value);
       var current = byKey[key];
@@ -1899,6 +2036,28 @@
     (remoteRowsForPush || []).forEach(function(row) {
       remoteByKeyForPush[row.storage_key] = String(row.value_text == null ? '' : row.value_text);
     });
+    // The ordinary cash edit queue already has exact predecessors. Manual
+    // save/forcepush must never convert a raw shadow backup into remote money.
+    var cashRecords = (options.authoritativeRecords || []).filter(function(r) {
+      return r && isGuardedCashKey(r.key) && isCurrentProfileWritableKey(r.key);
+    });
+    if (cashRecords.length && serverOnlyMode) {
+      var cashScope = pendingWriteScope();
+      function unsettled() { return cashRecords.some(function(r) { return pendingWrites[r.key] || writeInFlight[r.key] || statePatchLocks[r.key]; }); }
+      for (var attempt=0;unsettled() && attempt<80;attempt++) {
+        cashRecords.forEach(function(r) { if (pendingWrites[r.key] && !writeInFlight[r.key] && !statePatchLocks[r.key] && attempt===0) schedulePendingWrite(r.key,0); });
+        await new Promise(function(resolve){ setTimeout(resolve,250); });
+        if (cashScope !== pendingWriteScope()) throw new Error('Профиль изменился, касса не сохранена');
+      }
+      if (unsettled()) throw new Error('Супабейс не подтвердил изменения кассы; черновики оставлены');
+      var actual = await readRemote();
+      if (cashScope !== pendingWriteScope()) throw new Error('Профиль изменился, касса не сохранена');
+      cashRecords.forEach(function(r) {
+        var found=actual.find(function(remote) { return remote.storage_key===r.key; });
+        if (!found && r.value==='[]' || found && stableJson(JSON.parse(found.value_text))===stableJson(JSON.parse(r.value))) return;
+        throw new Error('Касса отличается от сервера. Проверьте изменения в открытой кассе.');
+      });
+    }
     var written = [];
     for (var j = 0; j < records.length; j++) {
       if (hasProfileData(records[j].key, records[j].value)) {
@@ -1976,7 +2135,7 @@
       }
       if (!hasProfileData(key, value)) continue;
       var prepared = await prepareValueForWrite(key, value, previousValue);
-      await writeKey(key, prepared);
+      await writeKey(key, prepared, pendingPayload && pendingPayload.scope, pendingPayload ? previousValue : undefined, pendingPayload && (pendingPayload.cashStartedAt || pendingPayload.ts));
       writtenKeys.push(key);
       if (!applyStorageValue(key, prepared)) fallbackKeys.push(key);
       clearDirty(key);

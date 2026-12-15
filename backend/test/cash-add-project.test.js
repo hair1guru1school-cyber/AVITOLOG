@@ -20,7 +20,7 @@ function environment({ rows = [{ id: 'cash1', name: 'Тестовые ворот
     static now() { return Date.parse('2027-01-10T12:00:00Z'); }
   }
   const end = source.lastIndexOf('})();');
-  vm.runInNewContext(source.slice(0, end) + 'window.testCash={cashBindingContext,updateAssetsDetailPanel,assetsGetMyForVisibleMonth,addFromBaseToActive,setMonth:m=>{_assetsViewMonth=m;}};\n' + source.slice(end), { window, document, localStorage, URL, Date: Clock, Intl, JSON, Math, Set, Promise, console: { warn() {} }, setTimeout: () => 1, clearTimeout() {}, CustomEvent: function() {} });
+  vm.runInNewContext(source.slice(0, end) + 'window.testCash={cashBindingContext,updateAssetsDetailPanel,assetsGetMyForVisibleMonth,addFromBaseToActive,planCashRollover,setMonth:m=>{_assetsViewMonth=m;}};\n' + source.slice(end), { window, document, localStorage, URL, Date: Clock, Intl, JSON, Math, Set, Promise, console: { warn() {} }, setTimeout: () => 1, clearTimeout() {}, CustomEvent: function() {} });
   const read = name => JSON.parse(values.get(key(name)) || 'null');
   const button = index => { const attrs = { 'data-cash-context': window.testCash.cashBindingContext(), 'data-cash-row': JSON.stringify(window.testCash.assetsGetMyForVisibleMonth()[index]) }; return { disabled: false, textContent: 'Добавить в базу', getAttribute: k => attrs[k] }; };
   return { window, values, nodes, read, key, button, add: (b, index = 0) => window.__assetsAddProjectToBase(b, 'me', index) };
@@ -156,4 +156,65 @@ test('archived unlinked payment creates one project, never rewrites the snapshot
   assert.equal(h.values.get(h.key(my)),live);
   assert.equal(h.read('avitolog_projects').projects.length,1);
   assert.equal(h.read(base)[0].projectId,h.read('avitolog_projects').projects[0].id);
+});
+
+const closeMonth='2026-12', openMonth='2027-01';
+const old={id:'a',name:'Prior',paid:'25000',paymentDate:'2026-12-25',paidCycleId:'old',paidMarkedAt:'2026-12-26T09:00:00Z',paymentHistory:[{date:'2026-12-25',amount:25000,paidCycleId:'old'}]};
+const fresh={id:'b',name:'Current',paid:'25000',paymentDate:'2027-01-01'};
+const rr=(storage_key,value,revision=1)=>({storage_key,value_text:JSON.stringify(value),revision});
+function plan(h,live,archive,current) {
+  return clone(h.window.testCash.planCashRollover([rr(my,live),
+    ...(archive ? [rr(my+dec,archive,2)] : []),...(current ? [rr(my+jan,current,3)] : [])],openMonth));
+}
+test('rollover plan checks all revisions and immutably carries only archived matching prior payments',()=>{
+  const h=environment();
+  const original=[old,fresh], output=plan(h,original,[old]);
+  assert.deepEqual(output.checks,[{key:my,revision:1},{key:my+dec,revision:2},{key:my+jan,revision:0}]);
+  assert.equal(output.edits.length,2); // no archive overwrite
+  const next=JSON.parse(output.edits[0].value);
+  assert.equal(next[0].paid,'');
+  assert.equal(next[0].expected,'25000');
+  assert.deepEqual(next[0].paymentHistory,old.paymentHistory);
+  assert.equal(next[0].paymentDate,old.paymentDate);
+  assert.deepEqual(next[1],fresh);
+  assert.deepEqual(plan(h,next,[old],next).edits,[]);
+});
+test('planner fails closed on missing/multiple archive, conflicting owed/paid, ambiguous, future, fresh marked or divergent',()=>{
+  const h=environment();
+  for (const [live,archive,current] of [
+    [[old],null,null], [[old],[old,old],null], [[old,old],[old],null], [[old],[old],[fresh]],
+    [[{...old,paid:'24000'}],[old],null], [[{...old,expected:'23000'}],[old],null],
+    [[{...old,paidMarkedAt:'2026-12-31T21:05:00Z'}],[old],null], [[{...old,paymentDate:'2027-01-01'}],[old],null],
+    [[{...old,paymentHistory:[]}],[{...old,paymentDate:'30.02.2026'}],null]
+  ]) assert.deepEqual(plan(h,live,archive,current).edits,[]);
+});
+test('Fil agency excludes a differing commission, Sasha profile never transitions Fil ledger',()=>{
+  const a={...old,paid:'',soldFor:'25000',toAgent:'10000',aoaPercent:'15000'};
+  for (const suffix of ['', '_sasha']) {
+    const h=environment({suffix});
+    const output=clone(h.window.testCash.planCashRollover([rr(agency,[a]),rr(agency+dec,[a])],openMonth));
+    assert.equal(output.edits.length,suffix ? 0 : 2);
+    if(!suffix) {
+      const [row]=JSON.parse(output.edits[0].value);
+      assert.equal(row.soldFor+row.toAgent+row.aoaPercent,'');
+      assert.equal(row.expected,'25000');
+      assert.deepEqual(row.paymentHistory,a.paymentHistory);
+      assert.deepEqual(clone(h.window.testCash.planCashRollover([rr(agency,[a]),rr(agency+dec,[{...a,toAgent:'9999'}])],openMonth)).edits,[]);
+    }
+  }
+});
+test('public rollover entry checks readiness and profile/visible context before planning',async()=>{
+  const h=environment();
+  let submits=0;
+  h.window.__avitologCashRollover=async(safe,planner)=>{
+    submits++; assert.equal(safe(),true);
+    assert.equal(planner([rr(my,[old]),rr(my+dec,[old])],openMonth).edits.length,2);
+    h.window.testCash.setMonth(closeMonth); assert.equal(safe(),false);
+    return false;
+  };
+  await h.window.__assetsForceMonthTransition();
+  assert.equal(h.window.__assetsForceMonthTransition(),false);
+  h.window.testCash.setMonth(null); h.window.AVITOLOG_BACKEND_INITIAL_SYNC_READY=false;
+  assert.equal(h.window.__assetsForceMonthTransition(),false);
+  assert.equal(submits,1);
 });
