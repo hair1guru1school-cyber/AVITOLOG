@@ -636,6 +636,84 @@
     window.ProjectCard.open(resolved.project ? resolved.project.id : undefined); return true;
   }
 
+  var cashBaseSavePending = false;
+  async function addCashProjectToBase(button, owner, idx) {
+    if (cashBaseSavePending || !cashReady() || !button || button.getAttribute('data-cash-context') !== cashBindingContext()) return false;
+    var target = captureCashTarget(owner, idx), ref = currentCashTarget(target);
+    if (!ref || button.getAttribute('data-cash-row') !== JSON.stringify(ref.row)) return false;
+    if (typeof window.__avitologBackendReadOnly === 'function' && window.__avitologBackendReadOnly()) return false;
+    var name = String(ref.row.name || '').trim();
+    if (!name) { cashFolderStatus('Сначала укажите название проекта.', true); return false; }
+    var resolved = resolveCashProject(ref.row, cashProjectSources());
+    if (resolved.ambiguous) { cashFolderStatus('Есть несколько совпадений. Сначала уточните привязку строки.', true); return false; }
+    cashBaseSavePending = true; button.disabled = true; button.textContent = 'Сохраняем…';
+    try {
+      if (!ref.row.id) { ref.row.id = generateId(); ref.save(ref.list); target = captureCashTarget(owner, ref.idx); }
+      var row = JSON.parse(JSON.stringify(ref.row)), projectId = '', projectKey = typeof window.AVITOLOG_KEY === 'function' ? window.AVITOLOG_KEY('avitolog_projects') : 'avitolog_projects';
+      var clientKey = typeof window.AVITOLOG_KEY === 'function' ? window.AVITOLOG_KEY('avitolog_clients') : 'avitolog_clients';
+      var sourceId = owner + ':' + row.id;
+      function build(values) {
+        if (!currentCashTarget(target)) throw new Error('Строка или режим изменились. Откройте её заново.');
+        var data = JSON.parse(values[projectKey] || 'null'), clients = JSON.parse(values[clientKey] || '[]');
+        if (!data || !Array.isArray(data.projects) || !Array.isArray(clients)) throw new Error('База ещё загружается. Повторите через секунду.');
+        var projects = data.projects.concat(data.hiddenProjects || []), sources = cashProjectSources();
+        sources.projects = projects; sources.clients = clients;
+        var match = resolveCashProject(row, sources), own = projects.filter(function(p) { return p && p.cashSourceId === sourceId; });
+        if (match.ambiguous || own.length > 1) throw new Error('Есть несколько совпадений. Уточните привязку строки.');
+        var project = match.project || own[0], result = {};
+        if (!project) {
+          var client = match.client;
+          if (!client) {
+            client = Object.assign({}, match.goal && match.goal.crmData || {}, { client_id: 'cash_client_' + generateId(), company: name });
+            if (match.folderId) { client.folderId = match.folderId; client.folderLink = match.folderLink; }
+            clients.unshift(client); result[clientKey] = JSON.stringify(clients);
+          }
+          var active = data.projects.filter(function(p) { return !p.zone || p.zone === 'active'; });
+          project = {
+            id: 'cash_project_' + generateId(), cashSourceId: sourceId, title: name, emoji: row.emoji || '📦',
+            clientType: row.clientType || 'new', zone: 'active', status: 'В работе',
+            sortOrder: active.reduce(function(n, p) { return Math.max(n, Number(p.sortOrder) || 0); }, -1) + 1,
+            crmClientId: client.client_id, crmData: Object.assign({}, client),
+            clientPath: { autoload: false, analytics: false, texts: false, packaging: false, portfolio: false },
+            events: [], childLines: [], optionalField: '', cardsActive: '', mustLaunchRequired: false, statusManual: false, negativeMood: '', lastTouchDate: ''
+          };
+          if (match.folderId) { project.folderId = match.folderId; project.folderLink = match.folderLink; }
+          if (match.goal) project.goalsSourceId = match.goal.id;
+          data.projects.push(project); result[projectKey] = JSON.stringify(data);
+        }
+        projectId = project.id;
+        return result;
+      }
+      if (window.AVITOLOG_BACKEND_MODE || window.AVITOLOG_BACKEND_SERVER_ONLY) {
+        if (typeof window.__avitologBackendCommitStatePatch !== 'function') throw new Error('Сохранение базы ещё загружается. Повторите через секунду.');
+        await window.__avitologBackendCommitStatePatch([projectKey, clientKey], build);
+      } else {
+        if (typeof window.saveProjectsData !== 'function' || typeof window.saveCrmClients !== 'function') throw new Error('Сохранение базы недоступно.');
+        var values = {}; values[projectKey] = localStorage.getItem(projectKey); values[clientKey] = localStorage.getItem(clientKey);
+        var updates = build(values);
+        if (updates[clientKey]) window.saveCrmClients(JSON.parse(updates[clientKey]));
+        if (updates[projectKey] && window.saveProjectsData(JSON.parse(updates[projectKey])) === false) throw new Error('База доступна только для чтения.');
+      }
+      ref = currentCashTarget(target);
+      if (!ref) throw new Error('Проект сохранён в базе. Строка изменилась — откройте её и повторите привязку.');
+      var saved = cashProjectSources().projects.filter(function(p) { return p.id === projectId; });
+      if (saved.length !== 1) throw new Error('База обновляется. Повторите привязку через секунду.');
+      ref.row.projectId = projectId;
+      if (saved[0].crmClientId) ref.row.crmClientRecordId = saved[0].crmClientId;
+      ref.save(ref.list);
+      window._assetsSelectedProject = { owner: owner, idx: ref.idx };
+      selectCashSidebar(ref.row); updateAssetsDetailPanel(owner, ref.idx);
+      cashFolderStatus('Проект добавлен в базу и привязан к строке кассы.', false);
+      return true;
+    } catch (error) {
+      if (target && target.context === cashBindingContext()) cashFolderStatus(error.message || 'Не удалось сохранить проект. Повторите.', true);
+      return false;
+    } finally {
+      cashBaseSavePending = false; button.disabled = false; button.textContent = 'Добавить в базу';
+    }
+  }
+  window.__assetsAddProjectToBase = addCashProjectToBase;
+
   var ASSETS_EMOJIS = ['📦','🪨','🏠','🏗️','🧱','🛋️','🚚','📊','💰','🚀','👷','🛠️','🚜','📚','👩🏻‍🏫','💻','📱','⚡️','🛌','🪟','🎄','🪵','🏎','🪨','🛌','🏠','🚜','👩🏻‍🏫','⚡️','🧱','🪑','🛏️','🏢','🏭','🔧','📐','⭐️','🔥','💎','🎯','✅','📋','📝','🖊️','📷','📡','🔌'];
   var ASSETS_MONTH_NAMES = ['Январь','Февраль','Март','Апрель','Май','Июнь','Июль','Август','Сентябрь','Октябрь','Ноябрь','Декабрь'];
   var _assetsViewMonth = null;
@@ -3319,7 +3397,11 @@
       if (parts.length >= 3) return parts[2] + '.' + parts[1] + '.' + parts[0];
       return payDate;
     }()) : '—';
-    var html = '<div class="ad-project">' + esc(p.emoji || '') + ' ' + esc(p.name || 'Проект') + '</div>';
+    var linkedProject = resolveCashProject(p, cashProjectSources());
+    var html = '<div class="ad-project" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span>' + esc(p.emoji || '') + ' ' + esc(p.name || 'Проект') + '</span>';
+    if (!linkedProject.project && !linkedProject.ambiguous) html += '<button type="button" class="ai-import-btn" style="padding:4px 8px;font-size:10px" data-cash-context="' + esc(cashBindingContext()) + '" data-cash-row="' + esc(JSON.stringify(p)) + '" onclick="window.__assetsAddProjectToBase(this,\'' + owner + '\',' + idx + ')"' + (cashBaseSavePending ? ' disabled' : '') + '>Добавить в базу</button>';
+    else if (linkedProject.project && !linkedProject.ambiguous) html += '<span style="font-size:10px;color:var(--accent)">В базе</span>';
+    html += '</div>';
     html += '<div class="ad-row"><span class="ad-label">Сумма в истории · всё время</span><span class="ad-val">' + fmt(total) + ' ₽</span></div>';
     html += '<div class="ad-row"><span class="ad-label">Последняя оплата</span><span class="ad-val">' + esc(payDateFmt) + '</span></div>';
     html += cashScheduleHtml(detailPaymentModel, owner, idx);
@@ -3566,3 +3648,4 @@
   try { backfillAssetsPaymentDatesFromGoals(); } catch (eBackfillDates) {}
   try { assetsCheckMonthTransition(); } catch (eAutoMT) {}
 })();
+
