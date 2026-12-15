@@ -749,8 +749,10 @@
   var _assetsViewMonth = null;
 
   function assetsCurrentMonthKey() {
-    var n = getBusinessNow();
-    return n.getFullYear() + '-' + String(n.getMonth() + 1).padStart(2, '0');
+    var n = new Date(Date.now() - BUSINESS_DAY_START_HOUR * 60 * 60 * 1000);
+    var parts = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Moscow', year: 'numeric', month: '2-digit' }).formatToParts(n);
+    return parts.find(function(p) { return p.type === 'year'; }).value + '-' +
+      parts.find(function(p) { return p.type === 'month'; }).value;
   }
   function assetsMonthStorageKey(ym) { return ASSETS_MY_KEY + '_month_' + ym; }
   function assetsSashaMonthStorageKey(ym) { return ASSETS_SASHA_KEY + '_month_' + ym; }
@@ -848,7 +850,6 @@
   window.__assetsMonthPrev = function() { assetsShiftMonth(-1); };
   window.__assetsMonthNext = function() { assetsShiftMonth(1); };
 
-  var ASSETS_LAST_MONTH_MARKER = (typeof window.AVITOLOG_KEY === 'function') ? window.AVITOLOG_KEY('avitolog_assets_last_month_v2') : 'avitolog_assets_last_month_v2';
   function assetsGetPrevMonthKey(ym) {
     var cp = ym.split('-');
     var py = parseInt(cp[0], 10), pm = parseInt(cp[1], 10) - 1;
@@ -880,95 +881,11 @@
     copy.daysSincePaymentSourceDate = srcDate;
     return copy;
   }
-  function assetsClearForNewMonth(myData, sashaData) {
-    var newMy = myData.map(function(p) {
-      var copy = JSON.parse(JSON.stringify(p));
-      assetsStampDaysSincePayment(copy, p);
-      var paidVal = String(copy.paid || '').replace(/\s/g, '');
-      if (paidVal && paidVal !== '0') copy.expected = copy.paid;
-      copy.paid = '';
-      return copy;
-    });
-    saveAssetsMy(newMy);
-    var newSasha = sashaData.map(function(p) {
-      var copy = JSON.parse(JSON.stringify(p));
-      assetsStampDaysSincePayment(copy, p);
-      copy.soldFor = '';
-      copy.toAgent = '';
-      copy.aoaPercent = '';
-      return copy;
-    });
-    saveAssetsSasha(newSasha);
-  }
   function assetsCalcPaidSum(arr) {
     if (!Array.isArray(arr)) return 0;
     return arr.reduce(function(s, p) {
       return s + (parseInt(String((p && (p.paid || p.soldFor)) || '').replace(/\s/g, ''), 10) || 0);
     }, 0);
-  }
-
-  function assetsAutoRepairIfSnapshotBetter() {
-    try {
-      // Supabase is authoritative in backend mode. This legacy local repair may
-      // otherwise replace a freshly loaded cash ledger with an older snapshot.
-      if (window.AVITOLOG_BACKEND_MODE || window.AVITOLOG_BACKEND_SERVER_ONLY) return;
-      var currentYM = assetsCurrentMonthKey();
-      var prevYM = assetsGetPrevMonthKey(currentYM);
-      var liveRaw = localStorage.getItem(ASSETS_MY_KEY);
-      var curSnapRaw = localStorage.getItem(assetsMonthStorageKey(currentYM));
-      var prevSnapRaw = localStorage.getItem(assetsMonthStorageKey(prevYM));
-      if (!liveRaw || !prevSnapRaw) return;
-      var liveParsed = JSON.parse(liveRaw);
-      var prevParsed = JSON.parse(prevSnapRaw);
-      var liveSum = assetsCalcPaidSum(liveParsed);
-      var prevSum = assetsCalcPaidSum(prevParsed);
-      // Признак бага: сумма paid/soldFor у live совпадает с суммой прошлого месяца
-      var looksLikePrevMonth = (prevSum > 0 && Math.abs(liveSum - prevSum) < 500);
-      if (!looksLikePrevMonth) return;
-      // Пробуем восстановить из снимка текущего месяца
-      if (curSnapRaw) {
-        var curParsed = JSON.parse(curSnapRaw);
-        var curSum = assetsCalcPaidSum(curParsed);
-        if (curSum !== prevSum) {
-          localStorage.setItem(ASSETS_MY_KEY, curSnapRaw);
-          var curSashaSnapRaw = localStorage.getItem(assetsSashaMonthStorageKey(currentYM));
-          if (curSashaSnapRaw) localStorage.setItem(ASSETS_SASHA_KEY, curSashaSnapRaw);
-          return;
-        }
-      }
-      // Снимок тоже перезаписан — очищаем live до пустого (нет paid),
-      // но сохраняем список клиентов с нулями
-      var clearedMy = liveParsed.map(function(p) {
-        var c = JSON.parse(JSON.stringify(p));
-        var paidVal = parseInt(String(c.paid || '').replace(/\s/g, ''), 10) || 0;
-        if (paidVal > 0) c.expected = c.paid;
-        c.paid = '';
-        return c;
-      });
-      localStorage.setItem(ASSETS_MY_KEY, JSON.stringify(clearedMy));
-      localStorage.setItem(assetsMonthStorageKey(currentYM), JSON.stringify(clearedMy));
-      var sashaRaw = localStorage.getItem(ASSETS_SASHA_KEY);
-      if (sashaRaw) {
-        var sashaParsed = JSON.parse(sashaRaw);
-        if (Array.isArray(sashaParsed)) {
-          var clearedSasha = sashaParsed.map(function(p) {
-            var c = JSON.parse(JSON.stringify(p));
-            var expectedVal = parseInt(String(c.expected || '').replace(/\s/g, ''), 10) || 0;
-            var soldVal = parseInt(String(c.soldFor || c.paid || '').replace(/\s/g, ''), 10) || 0;
-            var agencyVal = parseInt(String(c.aoaPercent || '').replace(/\s/g, ''), 10) || 0;
-            if (!expectedVal && soldVal > 0) c.expected = c.soldFor || c.paid || '';
-            else if (!expectedVal && agencyVal > 0) c.expected = c.aoaPercent || '';
-            c.paid = '';
-            c.soldFor = '';
-            c.toAgent = '';
-            c.aoaPercent = '';
-            return c;
-          });
-          localStorage.setItem(ASSETS_SASHA_KEY, JSON.stringify(clearedSasha));
-          localStorage.setItem(assetsSashaMonthStorageKey(currentYM), JSON.stringify(clearedSasha));
-        }
-      }
-    } catch(e) {}
   }
 
   // Перенести неоплаченные (с expected) проекты из предыдущего месяца в текущий
@@ -1005,28 +922,6 @@
   }
   window.__assetsCarryOverFromPrevMonth = assetsCarryOverFromPrevMonth;
 
-  // Начать новый месяц вручную: снапшот → все проекты переезжают, paid→expected, paid=0
-  window.__assetsStartNewMonth = function() {
-    var currentYM = assetsCurrentMonthKey();
-    if (!confirm('Начать новый месяц?\n\nВсе проекты перейдут на ' + currentYM + '.\nСумма «Оплатили» станет «Ожидается», «Оплатили» обнулится.')) return;
-    // Снапшот текущего состояния
-    try {
-      localStorage.setItem(assetsMonthStorageKey(currentYM), JSON.stringify(getAssetsMy()));
-      localStorage.setItem(assetsSashaMonthStorageKey(currentYM), JSON.stringify(getAssetsSasha()));
-    } catch(e) {}
-    // Перенос: paid → expected, paid = ''
-    var newMy = getAssetsMy().map(function(p) {
-      var copy = JSON.parse(JSON.stringify(p));
-      assetsStampDaysSincePayment(copy, p);
-      var paidVal = parseInt(String(copy.paid || '').replace(/\s/g, ''), 10) || 0;
-      if (paidVal > 0) { copy.expected = copy.paid; }
-      copy.paid = '';
-      return copy;
-    });
-    saveAssetsMy(newMy);
-    if (typeof window.__renderAssetsPage === 'function') window.__renderAssetsPage();
-  };
-
   window.__assetsSaveSnapshotNow = function() {
     try {
       var ym = assetsCurrentMonthKey();
@@ -1061,80 +956,115 @@
     alert(msg);
   };
 
-  /** Подготовка нового месяца: проекты остаются, оплаченные суммы становятся ожиданием,
-   *  а поля фактической оплаты обнуляются. Даты/история сохраняются как память о прошлом платеже. */
-  function assetsClearAllSumsForNewMonth() {
-    var newMy = getAssetsMy().map(function(p) {
-      var copy = JSON.parse(JSON.stringify(p));
-      assetsStampDaysSincePayment(copy, p);
-      var paidVal = parseInt(String(copy.paid || '').replace(/\s/g, ''), 10) || 0;
-      if (paidVal > 0) copy.expected = copy.paid;
-      copy.paid = '';
-      return copy;
-    });
-    saveAssetsMy(newMy);
-    var newSasha = getAssetsSasha().map(function(p) {
-      var copy = JSON.parse(JSON.stringify(p));
-      assetsStampDaysSincePayment(copy, p);
-      var expectedVal = parseInt(String(copy.expected || '').replace(/\s/g, ''), 10) || 0;
-      var soldVal = parseInt(String(copy.soldFor || copy.paid || '').replace(/\s/g, ''), 10) || 0;
-      var agencyVal = parseInt(String(copy.aoaPercent || '').replace(/\s/g, ''), 10) || 0;
-      if (!expectedVal && soldVal > 0) copy.expected = copy.soldFor || copy.paid || '';
-      else if (!expectedVal && agencyVal > 0) copy.expected = copy.aoaPercent || '';
-      copy.paid = '';
-      copy.soldFor = '';
-      copy.toAgent = '';
-      copy.aoaPercent = '';
-      return copy;
-    });
-    saveAssetsSasha(newSasha);
+  // Дата суммы, а не сходство итогов, определяет переход. Не угадываем дату по
+  // startDate, следующему платежу, имени проекта или одинаковой сумме в архиве.
+  function cashRolloverAmount(value) {
+    var text = String(value == null ? '' : value).trim();
+    if (!/^(?:\d+|\d{1,3}(?:\s\d{3})+)$/.test(text)) return 0;
+    var amount = Number(text.replace(/\s/g, ''));
+    return Number.isSafeInteger(amount) && amount > 0 ? amount : 0;
   }
-
-  /** Идемпотентный переход месяца для кассы:
-   *   1. Если снимок прошлого месяца отсутствует — фиксируем текущий live как «архив прошлого месяца».
-   *   2. Если live всё ещё совпадает по сумме paid с прошлым месяцем (пользователь не успел ничего изменить) —
-   *      обнуляем все денежные поля. Иначе НЕ трогаем (вдруг уже есть оплаты текущего месяца).
-   *   3. Ставим маркер «переход выполнен», чтобы не повторять. */
-  function assetsCheckMonthTransition() {
-    // Server-backed data must never be cleared automatically during page load.
-    // A month can still be started explicitly through __assetsStartNewMonth.
-    if (window.AVITOLOG_BACKEND_MODE || window.AVITOLOG_BACKEND_SERVER_ONLY) return false;
-    var currentYM = assetsCurrentMonthKey();
-    var lastYM = '';
-    try { lastYM = localStorage.getItem(ASSETS_LAST_MONTH_MARKER) || ''; } catch(e) {}
-    if (lastYM === currentYM) return false;
-    var prevYM = assetsGetPrevMonthKey(currentYM);
-    var myData = getAssetsMy();
-    var sashaData = getAssetsSasha();
-    var prevSnapMyRaw = localStorage.getItem(assetsMonthStorageKey(prevYM));
-    var prevSnapSashaRaw = localStorage.getItem(assetsSashaMonthStorageKey(prevYM));
-
-    if (!prevSnapMyRaw) {
-      try { localStorage.setItem(assetsMonthStorageKey(prevYM), JSON.stringify(myData)); } catch(e) {}
-      try { localStorage.setItem(assetsSashaMonthStorageKey(prevYM), JSON.stringify(sashaData)); } catch(e) {}
-      assetsClearAllSumsForNewMonth();
-    } else {
-      var liveSum = assetsCalcPaidSum(myData);
-      var prevSum = 0;
-      try { prevSum = assetsCalcPaidSum(JSON.parse(prevSnapMyRaw)); } catch(e) {}
-      /** Если live и прошлый снимок практически совпадают — это «оставшиеся данные прошлого месяца», обнуляем.
-       *  Если live уже отличается (есть оплаты нового месяца) — не трогаем. */
-      if (liveSum > 0 && Math.abs(liveSum - prevSum) < 500) {
-        assetsClearAllSumsForNewMonth();
-      }
+  function cashOldMark(mark, month) {
+    if (!mark) return true;
+    if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(mark) || !cashPaymentDay(String(mark).slice(0,10))) return false;
+    return Date.parse(mark) < Date.parse(month + '-01T00:00:00+03:00');
+  }
+  function cashPastPayment(row, owner, month) {
+    if (!row || row.paymentDateManualMonth && row.paymentDateManualMonth >= month || !cashOldMark(row.paidMarkedAt, month)) return null;
+    var field = owner === 'me' ? 'paid' : 'soldFor', amount = cashRolloverAmount(row[field]);
+    if (!amount || row.paymentHistory != null && !Array.isArray(row.paymentHistory)) return null;
+    var date = cashPaymentDay(row.paymentDate), history = row.paymentHistory || [];
+    if (row.paymentDate && !date || date && date.slice(0,7) >= month) return null;
+    if (history.length) {
+      if (history.some(function(h) {
+        var day = h && cashPaymentDay(h.date);
+        return !day || day.slice(0,7) >= month || !cashOldMark(h.paidMarkedAt, month) || !cashRolloverAmount(h.amount);
+      })) return null;
+      var indices = cashCurrentPaymentIndices(row, owner);
+      if (!indices.length || indices.reduce(function(sum, i) { return sum + cashRolloverAmount(history[i].amount); }, 0) !== amount) return null;
+      var latest = indices.map(function(i) { return cashPaymentDay(history[i].date); }).sort().pop();
+      if (date && date !== latest || indices.some(function(i) { return cashPaymentDay(history[i].date).slice(0,7) !== latest.slice(0,7); })) return null;
+      date = latest;
     }
-
-    try { localStorage.setItem(ASSETS_LAST_MONTH_MARKER, currentYM); } catch(e) {}
-    return true;
+    if (!date || row.paymentCyclesV1 != null && (!Array.isArray(row.paymentCyclesV1) ||
+      row.paymentCyclesV1.some(function(c) {
+        var end = c && cashPaymentDay(c.endDate);
+        return !end || end.slice(0,7) >= month || !cashOldMark(c.recordedAt, month);
+      }))) return null;
+    return { amount: amount, date: date };
   }
-  window.__assetsCheckMonthTransition = assetsCheckMonthTransition;
-  /** Принудительный сброс маркера + повторный прогон — на случай ручного запуска. */
-  window.__assetsForceMonthTransition = function() {
-    try { localStorage.removeItem(ASSETS_LAST_MONTH_MARKER); } catch(e) {}
-    var ch = assetsCheckMonthTransition();
-    if (typeof window.__renderAssetsPage === 'function') window.__renderAssetsPage();
-    return ch;
-  };
+
+  function planCashRollover(remote, month) {
+    var previous = assetsGetPrevMonthKey(month), checks = [], edits = [];
+    function plan(owner, key, monthKey) {
+      var live = remote.find(function(r) { return r.storage_key === key; });
+      var old = remote.find(function(r) { return r.storage_key === monthKey(previous); });
+      var current = remote.find(function(r) { return r.storage_key === monthKey(month); });
+      if (!live || !old) return;
+      var rows, archive;
+      try {
+        rows = JSON.parse(live.value_text); archive = JSON.parse(old.value_text);
+        if (!Array.isArray(rows) || !Array.isArray(archive) ||
+          current && JSON.stringify(JSON.parse(current.value_text)) !== JSON.stringify(rows)) return;
+      } catch (_) { return; }
+      var changed = false, output = rows.map(function(row) {
+        var paid = cashPastPayment(row, owner, month), field = owner === 'me' ? 'paid' : 'soldFor';
+        if (!paid || paid.date.slice(0,7) !== previous) return row;
+        var link = row.id ? 'id' : row.projectId ? 'projectId' : row.paidCycleId ? 'paidCycleId' : '';
+        if (!link) return row;
+        function same(candidate) { return candidate && String(candidate[link] || '') === String(row[link]); }
+        var originals = archive.filter(same);
+        if (originals.length !== 1 || rows.filter(same).length !== 1) return row;
+        var original = originals[0], archivedPaid = cashPastPayment(original, owner, month);
+        if (!archivedPaid || archivedPaid.amount !== paid.amount || archivedPaid.date !== paid.date ||
+            original.projectId && row.projectId && original.projectId !== row.projectId ||
+            (original.paidCycleId || '') !== (row.paidCycleId || '')) return row;
+        // Keep a pre-entered, different amount owed: this row needs manual review.
+        var owed = cashRolloverAmount(row.expected);
+        if (row.expected && !owed && !/^0+$/.test(String(row.expected).trim()) || owed && owed !== archivedPaid.amount) return row;
+        // Don't clear unverified agency money: both commission cells must also agree with the archive.
+        if (owner === 'sasha' && ['paid','toAgent','aoaPercent'].some(function(f) {
+          return String(row[f] || '') !== String(original[f] || '');
+        })) return row;
+        var next = Object.assign({}, row, { paid: '', expected: original[field], cashRolloverMonth: month, cashRolloverCycleId: row.paidCycleId || '' });
+        if (owner === 'sasha') { next.soldFor = ''; next.toAgent = ''; next.aoaPercent = ''; }
+        if (!Array.isArray(next.paymentHistory) || !next.paymentHistory.length) {
+          var entry = {date:paid.date,amount:paid.amount};
+          if (row.paidCycleId) entry.paidCycleId = row.paidCycleId;
+          if (row.paidMarkedAt) entry.paidMarkedAt = row.paidMarkedAt;
+          next.paymentHistory = [entry]; // same historical payment already visible before the reset
+        }
+        changed = true;
+        return next;
+      });
+      if (!changed) return;
+      var value = JSON.stringify(output);
+      checks.push({key:key,revision:live.revision},{key:monthKey(previous),revision:old.revision},
+        {key:monthKey(month),revision:current ? current.revision : 0});
+      edits.push({key:key,value:value},{key:monthKey(month),value:value});
+    }
+    plan('me',ASSETS_MY_KEY,assetsMonthStorageKey);
+    if (!isSashaKassaProfile()) plan('sasha',ASSETS_SASHA_KEY,assetsSashaMonthStorageKey);
+    return {checks:checks,edits:edits};
+  }
+  var lastCashRolloverCheck = 0;
+  function assetsCheckMonthTransition(force) {
+    if (_assetsViewMonth || !cashWriteAllowed() ||
+        typeof window.__avitologCashRollover !== 'function') return false;
+    if (force !== true && Date.now()-lastCashRolloverCheck < 60000) return false;
+    lastCashRolloverCheck = Date.now();
+    var scope = cashBindingContext();
+    return window.__avitologCashRollover(function() {
+      return !_assetsViewMonth && cashWriteAllowed() && scope === cashBindingContext();
+    },planCashRollover).catch(function(error) { console.warn('Cash rollover not saved:',error.message); return false; });
+  }
+  window.__assetsCheckMonthTransition = function() { return assetsCheckMonthTransition(); };
+  window.__assetsForceMonthTransition = window.__assetsStartNewMonth = function() { return assetsCheckMonthTransition(true); };
+  function refreshCashRolloverIfVisible() {
+    if (window.assetsMode && document.visibilityState === 'visible') assetsCheckMonthTransition();
+  }
+  document.addEventListener('visibilitychange',refreshCashRolloverIfVisible);
+  if (typeof window.setInterval === 'function') window.setInterval(refreshCashRolloverIfVisible,5*60*1000);
 
   var ASSETS_LEGACY_KEY = 'avitolog_assets_projects_v1';
   window.__assetsToggleRowActions = function(button) {
@@ -1557,7 +1487,8 @@
   function saveAssetsMy(arr) {
     var value = JSON.stringify(Array.isArray(arr) ? arr : []);
     setAssetsStorageValue(ASSETS_MY_KEY, value);
-    setAssetsStorageValue(assetsMonthStorageKey(assetsCurrentMonthKey()), value);
+    if (!window.AVITOLOG_BACKEND_SERVER_ONLY && !window.AVITOLOG_BACKEND_MODE)
+      setAssetsStorageValue(assetsMonthStorageKey(assetsCurrentMonthKey()), value);
   }
 
   /** У Саши «Получено за все» = только «Оплатил» — туда синком пишется доля («Агенту»), без полной суммы сделки. */
@@ -1586,18 +1517,21 @@
   function saveAssetsSasha(arr) {
     var value = JSON.stringify(Array.isArray(arr) ? arr : []);
     setAssetsStorageValue(ASSETS_SASHA_KEY, value);
-    setAssetsStorageValue(assetsSashaMonthStorageKey(assetsCurrentMonthKey()), value);
+    if (!window.AVITOLOG_BACKEND_SERVER_ONLY && !window.AVITOLOG_BACKEND_MODE)
+      setAssetsStorageValue(assetsSashaMonthStorageKey(assetsCurrentMonthKey()), value);
   }
 
   window.__assetsPrepareManualSave = function() {
     var ym = assetsCurrentMonthKey();
     var myValue = JSON.stringify(getAssetsMy());
     var sashaValue = JSON.stringify(getAssetsSasha());
-    setAssetsStorageValue(ASSETS_MY_KEY, myValue);
-    setAssetsStorageValue(assetsMonthStorageKey(ym), myValue);
-    if (!isSashaKassaProfile()) {
-      setAssetsStorageValue(ASSETS_SASHA_KEY, sashaValue);
-      setAssetsStorageValue(assetsSashaMonthStorageKey(ym), sashaValue);
+    if (!window.AVITOLOG_BACKEND_SERVER_ONLY && !window.AVITOLOG_BACKEND_MODE) {
+      setAssetsStorageValue(ASSETS_MY_KEY, myValue);
+      setAssetsStorageValue(assetsMonthStorageKey(ym), myValue);
+      if (!isSashaKassaProfile()) {
+        setAssetsStorageValue(ASSETS_SASHA_KEY, sashaValue);
+        setAssetsStorageValue(assetsSashaMonthStorageKey(ym), sashaValue);
+      }
     }
     var records = [
       { key: ASSETS_MY_KEY, value: myValue },
@@ -2060,9 +1994,7 @@
         : '<div class="empty-st"><p>Загружаю актуальные данные кассы из Supabase...</p></div>';
       return;
     }
-    /** Авто-переход месяца: апрель консервируем как архив, май = «всё с нуля» по суммам. */
-    try { assetsCheckMonthTransition(); } catch(eMT) {}
-    try { assetsAutoRepairIfSnapshotBetter(); } catch(eRepairMonth) {}
+    assetsCheckMonthTransition(); // waits for the guarded server transaction
     var fmt = function(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ' '); };
     function calcNameColWidth(list) {
       var longest = 'Проект';
@@ -2092,7 +2024,7 @@
     } else {
       myList = getAssetsMy();
       sashaList = getAssetsSasha();
-      assetsSnapshotCurrentMonth();
+      // Reading cash does not rewrite an existing monthly snapshot.
     }
     var myNameColW = calcNameColWidth(myList);
     var sashaNameColW = calcNameColWidth(sashaList);
@@ -3188,6 +3120,8 @@
   }
 
   function recalcPaidFromHistory(p, owner) {
+    // Editing old history after rollover must not refill the new month's «Оплатили».
+    if (!_assetsViewMonth && p.cashRolloverMonth && (p.paidCycleId || '') === p.cashRolloverCycleId) return;
     var hist = p.paymentHistory;
     if (!Array.isArray(hist) || hist.length === 0) return;
     var indices = p.paidCycleId ? cashCurrentPaymentIndices(p, owner) : hist.map(function(entry, index) { return index; });
@@ -3714,9 +3648,6 @@
 
   window.__assetsPagePostRender = assetsPagePostRender;
 
-  /** Запускаем переход месяца сразу при загрузке скрипта — так даже без открытия страницы кассы
-   *  апрель будет зафиксирован как архив, а live будет очищен под май. */
   try { backfillAssetsPaymentDatesFromGoals(); } catch (eBackfillDates) {}
-  try { assetsCheckMonthTransition(); } catch (eAutoMT) {}
 })();
 
