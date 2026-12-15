@@ -710,6 +710,8 @@
       return false;
     } finally {
       cashBaseSavePending = false; button.disabled = false; button.textContent = 'Добавить в базу';
+      var content = document.getElementById('assetsDetailContent');
+      if (target && target.context === cashBindingContext() && content && typeof content.querySelectorAll === 'function') content.querySelectorAll('[data-cash-add-base]').forEach(function(current) { current.disabled = false; current.textContent = 'Добавить в базу'; });
     }
   }
   window.__assetsAddProjectToBase = addCashProjectToBase;
@@ -3399,7 +3401,7 @@
     }()) : '—';
     var linkedProject = resolveCashProject(p, cashProjectSources());
     var html = '<div class="ad-project" style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span>' + esc(p.emoji || '') + ' ' + esc(p.name || 'Проект') + '</span>';
-    if (!linkedProject.project && !linkedProject.ambiguous) html += '<button type="button" class="ai-import-btn" style="padding:4px 8px;font-size:10px" data-cash-context="' + esc(cashBindingContext()) + '" data-cash-row="' + esc(JSON.stringify(p)) + '" onclick="window.__assetsAddProjectToBase(this,\'' + owner + '\',' + idx + ')"' + (cashBaseSavePending ? ' disabled' : '') + '>Добавить в базу</button>';
+    if (!linkedProject.project && !linkedProject.ambiguous) html += '<button type="button" class="ai-import-btn" style="padding:4px 8px;font-size:10px" data-cash-add-base data-cash-context="' + esc(cashBindingContext()) + '" data-cash-row="' + esc(JSON.stringify(p)) + '" onclick="window.__assetsAddProjectToBase(this,\'' + owner + '\',' + idx + ')"' + (cashBaseSavePending ? ' disabled' : '') + '>Добавить в базу</button>';
     else if (linkedProject.project && !linkedProject.ambiguous) html += '<span style="font-size:10px;color:var(--accent)">В базе</span>';
     html += '</div>';
     html += '<div class="ad-row"><span class="ad-label">Сумма в истории · всё время</span><span class="ad-val">' + fmt(total) + ' ₽</span></div>';

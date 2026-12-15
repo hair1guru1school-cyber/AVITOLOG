@@ -5,7 +5,7 @@ const vm = require('node:vm');
 const test = require('node:test');
 const source = fs.readFileSync(process.env.CASH_BASE_SOURCE || require('node:path').resolve(__dirname, '../../js/ai-import.js'), 'utf8');
 const clone = value => JSON.parse(JSON.stringify(value));
-function environment({ rows = [{ id: 'cash1', name: 'Артем Ворота / Сваи', emoji: '🔧', paid: '48000', paymentHistory: [{ date: '2026-10-20', amount: 48000 }], nextPaymentDate: '2026-11-19' }], projects = [], clients = [], suffix = '' } = {}) {
+function environment({ rows = [{ id: 'cash1', name: 'Тестовые ворота', emoji: '🔧', paid: '12500', paymentHistory: [{ date: '2026-09-10', amount: 12500 }], nextPaymentDate: '2026-10-10' }], projects = [], clients = [], suffix = '' } = {}) {
   const values = new Map(), nodes = new Map(), key = name => name + suffix;
   values.set(key('avitolog_assets_my_v2'), JSON.stringify(rows));
   values.set(key('avitolog_projects'), JSON.stringify({ projects, hiddenProjects: [], tasks: [{ id: 'keep-task' }], projectGroupsV1: { version: 1 } }));
@@ -42,7 +42,7 @@ test('shows the button only for missing projects, escapes the row and preserves 
 });
 test('uses a fresh matching project on the server without creating a duplicate', async () => {
   const h = environment(); const button = h.button(0);
-  h.values.set(h.key('avitolog_projects'), JSON.stringify({ projects: [{ id: 'already', title: 'Артем Ворота / Сваи' }] }));
+  h.values.set(h.key('avitolog_projects'), JSON.stringify({ projects: [{ id: 'already', title: 'Тестовые ворота' }] }));
   assert.equal(await h.add(button), true); assert.equal(h.read('avitolog_projects').projects.length, 1); assert.equal(h.read('avitolog_assets_my_v2')[0].projectId, 'already');
 });
 test('reuses an existing linked client and folder', async () => {
