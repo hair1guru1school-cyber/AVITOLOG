@@ -410,3 +410,40 @@ body.day-mode .avb-summary .avb-primary,
   .avb-layout{min-height:660px;grid-template-rows:240px minmax(410px,1fr);overflow:visible}
   .avb-toolbar:has(.avb-group-bars)>select{display:none}
 }
+
+/* Independent server queues: compact non-modal task strip. Dismissing a card never cancels work. */
+.avb-dialog-actions { display: flex; flex: 0 0 auto; flex-wrap: wrap; gap: 6px; justify-content: flex-end; }
+.avb-dock[hidden] { display: none !important; }
+.avb-dock {
+  position: fixed; inset: auto max(10px, env(safe-area-inset-right)) max(10px, env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  z-index: 1200; pointer-events: none; display: flex; justify-content: flex-end;
+  color: #edf7ff; font-size: 12px; line-height: 1.35; font-variant-numeric: tabular-nums;
+}
+.avb-dock-cards {
+  max-width: 100%; display: flex; flex-wrap: nowrap; align-items: stretch; gap: 8px; padding: 4px;
+  overflow-x: auto; pointer-events: auto; overscroll-behavior-x: contain;
+}
+.avb-dock-card {
+  position: relative; flex: 0 0 210px; max-width: min(210px, 80vw); min-width: 0;
+  border: 1px solid #29465a; border-radius: 10px; background: #102130; box-shadow: 0 6px 24px #030b1490;
+}
+.avb-dock-restore {
+  display: flex; flex-direction: column; align-items: stretch; gap: 3px; width: 100%; min-width: 0;
+  padding: 9px 35px 9px 10px; color: inherit; background: none; border: 0; text-align: left; border-radius: inherit;
+  font: inherit; cursor: pointer;
+}
+.avb-dock-restore:hover { background: #15394b; }
+.avb-dock-restore:focus-visible, .avb-dock-dismiss:focus-visible { outline: 2px solid #81eafa; outline-offset: -2px; }
+.avb-dock-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: #edf7ff; }
+.avb-dock-info { font-weight: 700; color: #81eafa; }
+.avb-dock-progress { display: block; width: 100%; height: 7px; border: 0; accent-color: #35d0a1; }
+.avb-dock-status, .avb-dock-warning { color: #9fb5c6; font-size: 10px; overflow-wrap: anywhere; }
+.avb-dock-warning { color: #ffcf89; }
+.avb-dock-dismiss {
+  position: absolute; right: 5px; top: 5px; width: 27px; height: 27px; padding: 0; border: 1px solid #29465a;
+  border-radius: 6px; color: #9fb5c6; background: #0b1723; font-size: 17px; line-height: 1; cursor: pointer;
+}
+.avb-dock-dismiss:hover { color: #edf7ff; background: #15394b; }
+@media (max-width: 600px) { .avb-dock { inset: auto 4px max(5px, env(safe-area-inset-bottom)) 4px; } .avb-dock-card { flex-basis: 172px; } }
+
+.avb-dialog .avb-job-focused { border-color: var(--avb-accent); }
