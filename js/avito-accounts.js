@@ -1223,7 +1223,7 @@
   function clearSnapshots(organizationId) {
     if (state.statisticsController) state.statisticsController.reset();
     closeAccountStackPicker();
-    clearAccountBidding();
+    clearAccountBidding(true);
     cancelSnapshotRetry();
     state.snapshotOrganizationId = organizationId || '';
     state.snapshots = Object.create(null);
@@ -2177,8 +2177,11 @@
     });
     return message + (details.length ? ' Диагностика: ' + details.join('; ') + '.' : '');
   }
-  function clearAccountBidding() {
-    if (window.AvitoBidding && typeof window.AvitoBidding.clear === 'function') window.AvitoBidding.clear();
+  function clearAccountBidding(purge) {
+    if (window.AvitoBidding && typeof window.AvitoBidding.clear === 'function') {
+      if (!purge && typeof window.AvitoBidding.release === 'function') window.AvitoBidding.release();
+      else window.AvitoBidding.clear(purge === true);
+    }
     var host = byId('accountBiddingHost');
     if (host) host.replaceChildren();
   }
@@ -2188,15 +2191,33 @@
     var group = groupFor(account), target = group && group.personal && activeAccount(group.personal) ? group.personal : account;
     var org = state.organizationId, selected = state.selectedId, identity = accountIdentity(target), subject = jwtSubject(state.session.access_token);
     var base = (target.source === 'oauth' ? '/connections/' : '/accounts/') + encodeURIComponent(target.id) + '/bidding';
-    function current() {
-      return !!state.session && canManage() && state.organizationId === org && state.selectedId === selected &&
-        jwtSubject(state.session.access_token) === subject && !byId('accountDetail').classList.contains('is-hidden') &&
+    function dockCurrent() {
+      return !!state.session && canManage() && state.organizationId === org &&
+        jwtSubject(state.session.access_token) === subject &&
         state.accounts.some(function (item) { return accountIdentity(item) === identity && activeAccount(item); });
     }
+    function current() {
+      return dockCurrent() && state.selectedId === selected && !byId('accountDetail').classList.contains('is-hidden');
+    }
+    function dockGuard() { if (!dockCurrent()) { var error = new Error('Аккаунт или организация изменились.'); error.code = 'bidding_context_changed'; throw error; } }
     function guard() { if (!current()) { var error = new Error('Аккаунт или режим изменился. Откройте управление ставками заново.'); error.code = 'bidding_context_changed'; throw error; } }
     window.AvitoBidding.mount(host, {
       key: subject + '|' + org + '|' + identity, organizationId: org,
       account: Object.assign({}, target, { display_name: accountName(account) }), canManage: canManage(), isCurrent: current,
+      isDockCurrent: dockCurrent,
+      // The detached card may only read this exact account's server queue; paid routes retain the foreground guard.
+      readDockJobs: function () {
+        dockGuard();
+        return api(base + '/jobs?organization_id=' + encodeURIComponent(org), { invites: target.source === 'oauth', guard: dockGuard });
+      },
+      restoreDock: async function () {
+        dockGuard();
+        if (!current()) {
+          if (!state.accounts.some(function(item) { return accountKey(item) === selected; })) throw Error('Аккаунт не найден');
+          try { await loadDetails(selected,true); } catch(error) { if (!current()) throw error; }
+        }
+        guard();
+      },
       api: function (path, options) {
         guard();
         if (path.split('?')[0] !== base && path.indexOf(base + '/') !== 0) throw new Error('Недопустимый маршрут управления ставками.');

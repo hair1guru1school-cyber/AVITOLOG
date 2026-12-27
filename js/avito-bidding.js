@@ -146,7 +146,7 @@
   }
 
   function install(win) {
-    var doc = win.document, active = null, cache = new Map();
+    var doc = win.document, active = null, cache = new Map(), dock = new Map(), dockHost = null;
     var dashboard = win.AvitoBiddingDashboard, storage = dashboard && dashboard.createStorage(win);
     function el(tag, className, text) {
       var node = doc.createElement(tag);
@@ -194,6 +194,135 @@
       var hex = Array.from(bytes, function (value) { return value.toString(16).padStart(2, '0'); }).join('');
       return hex.slice(0, 8) + '-' + hex.slice(8, 12) + '-' + hex.slice(12, 16) + '-' + hex.slice(16, 20) + '-' + hex.slice(20);
     }
+    function jobRunning(job) { return job && ['queued', 'running'].indexOf(job.status) >= 0; }
+    function jobLabel(job) { return (job.intent && job.intent.mode === 'base' ? 'Отключение' : 'Изменение ставок'); }
+    function jobStatus(job) { return ({ queued: 'В очереди', running: 'Выполняется', complete: 'Готово', partial: 'Частично', blocked: 'Остановлено: проверьте результат', cancelled: 'Остановлено', expired: 'Срок очереди истёк' })[job.status] || job.status; }
+    function jobDone(job) {
+      var c = job.counts || {}, total = Math.max(0, Number(job.item_count) || 0);
+      return Math.min(total, ['applied','rejected','unknown','cancelled','superseded'].reduce(function(sum,key) { return sum + Math.max(0, Number(c[key]) || 0); }, 0));
+    }
+    function dockValid(entry) {
+      try { return dock.get(entry.key) === entry && entry.ctx.isDockCurrent() === true; } catch (_) { return false; }
+    }
+    function dockButton(entry, label, klass, handler) {
+      var node = el('button', klass, label); node.type = 'button';
+      node.addEventListener('click', function() { if (dockValid(entry)) handler(); });
+      return node;
+    }
+    function cancelDockTimer(entry) { if (entry.timer != null) win.clearTimeout(entry.timer); entry.timer = null; }
+    function removeDock(entry) {
+      if (dock.get(entry.key) !== entry) return;
+      cancelDockTimer(entry); dock.delete(entry.key); renderDock();
+    }
+    function renderDock() {
+      dock.forEach(function(entry) { if (!dockValid(entry)) { cancelDockTimer(entry); dock.delete(entry.key); } });
+      if (!dock.size) { if (dockHost) { dockHost.replaceChildren(); dockHost.hidden = true; } return; }
+      if (!dockHost) {
+        dockHost = el('section','avb-dock'); dockHost.setAttribute('aria-label','Свёрнутые очереди ставок'); doc.body.append(dockHost);
+      }
+      dockHost.hidden = false;
+      var cards = el('div','avb-dock-cards');
+      dock.forEach(function(entry) {
+        var jobs = entry.jobs.filter(function(job) { return entry.tracked.has(job.id) && !entry.dismissed.has(job.id); });
+        // A minimised window without a running queue can still be restored.
+        if (!jobs.length && !entry.tracked.size) jobs = [null];
+        jobs.forEach(function(job) {
+          var card = el('article','avb-dock-card'), account = entry.ctx.account.display_name || 'Аккаунт Avito';
+          var restore = dockButton(entry,'','avb-dock-restore',function() { restoreDock(entry,job && job.id); });
+          restore.setAttribute('aria-label','Развернуть ставки · ' + account + (job ? ' · ' + jobLabel(job) : ''));
+          restore.append(el('strong','avb-dock-name',account));
+          if (job) {
+            var meter = el('progress','avb-dock-progress'), total = Math.max(0,Number(job.item_count)||0), c = job.counts || {};
+            meter.max = Math.max(1,total); meter.value = jobDone(job); meter.setAttribute('aria-label',jobLabel(job) + ': ' + meter.value + ' / ' + total);
+            restore.append(el('span','avb-dock-info',jobLabel(job) + ': ' + jobDone(job) + ' / ' + total),meter,
+              el('small','avb-dock-status',jobStatus(job) + (c.rejected ? ' · ошибок: ' + c.rejected : '') + (c.unknown ? ' · без подтверждения: ' + c.unknown : '')));
+          } else restore.append(el('span','avb-dock-info','Ставки и группы объявлений'),el('small','avb-dock-status',entry.loading ? 'Получаем статус…' : 'Окно свёрнуто'));
+          if (entry.error) restore.append(el('small','avb-dock-warning',entry.error));
+          restore.disabled = !!entry.restoring;
+          var dismiss = dockButton(entry,'×','avb-dock-dismiss',function() {
+            if (job) {
+              entry.dismissed.add(job.id);
+              if (entry.jobs.some(function(other) { return entry.tracked.has(other.id) && !entry.dismissed.has(other.id); })) { renderDock(); return; }
+            }
+            removeDock(entry);
+          });
+          dismiss.setAttribute('aria-label','Убрать карточку · ' + account + ' (очередь не останавливается)'); dismiss.title = 'Убрать карточку, не останавливая очередь';
+          card.append(restore,dismiss); cards.append(card);
+        });
+      });
+      dockHost.replaceChildren(cards);
+    }
+    function updateDock(entry,jobs,error) {
+      if (!dockValid(entry)) return;
+      if (Array.isArray(jobs)) {
+        var latest = new Map(jobs.map(function(job) { return [job.id,job]; }));
+        // A missing older job is not evidence of success. Preserve its last known status.
+        entry.jobs.forEach(function(job) { if (entry.tracked.has(job.id) && !latest.has(job.id)) latest.set(job.id,job); });
+        entry.jobs = Array.from(latest.values());
+        jobs.forEach(function(job) { if (jobRunning(job)) entry.tracked.add(job.id); });
+        entry.checked = true;
+      }
+      entry.error = error || ''; entry.loading = false;
+      if (active && active.key === entry.key && active.minimized && valid(active)) {
+        active.jobs = entry.jobs.slice(); active.jobsError = entry.error; renderSummary(active); renderServerJobs(active); renderDisableAll(active);
+      }
+      renderDock();
+    }
+    function pollDock(entry) {
+      if (!dockValid(entry)) { removeDock(entry); return; }
+      if (entry.promise) return entry.promise;
+      cancelDockTimer(entry); entry.loading = true;
+      entry.promise = Promise.resolve().then(function() {
+        if (!dockValid(entry)) return null;
+        return entry.ctx.readDockJobs();
+      }).then(function(reply) {
+        if (!dockValid(entry)) return;
+        if (!reply || !Array.isArray(reply.jobs)) throw Error('Статус очереди не подтверждён.');
+        updateDock(entry,reply.jobs,'');
+      }).catch(function() {
+        if (!dockValid(entry)) { removeDock(entry); return; }
+        updateDock(entry,null,'Не обновлено · последний статус');
+      }).finally(function() {
+        entry.promise = null;
+        if (dockValid(entry) && (!entry.checked || entry.jobs.some(function(job) { return entry.tracked.has(job.id) && !entry.dismissed.has(job.id) && jobRunning(job); }))) {
+          entry.timer = win.setTimeout(function() { pollDock(entry); },3000);
+          if (entry.timer && entry.timer.unref) entry.timer.unref();
+        }
+      });
+      return entry.promise;
+    }
+    function minimize(state) {
+      if (!valid(state) || !state.dialog || !state.dialog.open || state.ctx.serverQueue === false || state.busy || state.preparingDisable || typeof state.ctx.isDockCurrent !== 'function' || typeof state.ctx.readDockJobs !== 'function' || typeof state.ctx.restoreDock !== 'function') return;
+      var jobs = (state.jobs || []).slice(), tracked = new Set(jobs.filter(jobRunning).map(function(job) { return job.id; }));
+      if (state.activeJobId && jobs.some(function(job) { return job.id === state.activeJobId; })) tracked.add(state.activeJobId);
+      var entry = { key:state.key,ctx:state.ctx,jobs:jobs,tracked:tracked,dismissed:new Set(),checked:false,loading:true,error:state.jobsError || '',timer:null,promise:null };
+      var old = dock.get(state.key); if (old) cancelDockTimer(old);
+      dock.set(state.key,entry); state.minimized = true;
+      if (state.jobsTimer != null) { win.clearTimeout(state.jobsTimer); state.jobsTimer = null; }
+      state.dialog.close(); renderDock();
+      // Let an already-issued foreground GET finish before starting background reads.
+      Promise.resolve(state.jobsPromise).catch(function(){}).then(function() { if (dockValid(entry)) pollDock(entry); });
+    }
+    function restoreDock(entry,jobId) {
+      if (!dockValid(entry) || entry.restoring) return;
+      entry.restoring = true; renderDock();
+      Promise.resolve().then(function() { if (dockValid(entry)) return entry.ctx.restoreDock(); }).then(function() {
+        if (!dockValid(entry)) return;
+        if (!active || active.key !== entry.key || !valid(active)) throw Error('Аккаунт не открыт');
+        open(active,jobId);
+      }).catch(function() {
+        if (!dockValid(entry)) return;
+        entry.error = 'Не удалось открыть окно · повторите'; entry.restoring = false; renderDock();
+      });
+    }
+    function takeDock(state,jobId) {
+      var entry = dock.get(state.key);
+      if (!entry) { var wasMinimized = state.minimized; state.minimized = false; if (wasMinimized && valid(state)) pollJobs(state); return; }
+      state.jobs = entry.jobs.slice(); state.jobsError = entry.error;
+      if (jobId) state.activeJobId = jobId;
+      state.minimized = false; removeDock(entry);
+      Promise.resolve(entry.promise).catch(function(){}).then(function() { if (valid(state) && !state.minimized) pollJobs(state); });
+    }
     function stop(state) {
       if (state.jobsTimer) win.clearTimeout(state.jobsTimer);
       state.disposed = true; state.cancelAllLoad = true;
@@ -202,7 +331,8 @@
       if (state.host) state.host.replaceChildren();
       state.dialog = null; state.parts = null; state.quotes = [];
     }
-    function clear(purge) { if (active) stop(active); active = null; if (purge === true) cache.clear(); }
+    function release() { if (active) stop(active); active = null; }
+    function clear(purge) { release(); dock.forEach(cancelDockTimer); dock.clear(); renderDock(); if (purge === true) cache.clear(); }
     function parentDialog(open) {
       if(!win.parent || win.parent===win)return;
       ['https://hair1guru1school-cyber.github.io','https://avitoboss.online'].forEach(function(origin){win.parent.postMessage({type:'AVITOLOG_BIDDING_VIEW',open:open},origin);});
@@ -228,8 +358,10 @@
           }).catch(function () { state.cacheWarning = true; });
         }
       }
-      renderSummary(state);
-      if (state.ctx.serverQueue !== false && !state.jobsChecked) { state.jobsChecked = true; pollJobs(state); }
+      var entry = dock.get(key);
+      if (entry && dockValid(entry)) { state.minimized = true; state.jobs = entry.jobs.slice(); state.jobsError = entry.error; state.jobsChecked = true; }
+      renderSummary(state); renderDock();
+      if (state.ctx.serverQueue !== false && !state.jobsChecked && !state.minimized) { state.jobsChecked = true; pollJobs(state); }
       if (!(state.dialog && state.dialog.open) && (!state.loaded || Date.now() - state.loadedAt >= 60000) && (!state.lastReadAttempt || Date.now() - state.lastReadAttempt >= 60000)) warmItems(state);
       return state;
     }
@@ -387,13 +519,20 @@
       catch (error) { if (state.selectedId === id) note(state, message(error) + (cached ? ' Предыдущие настройки сохранены на экране.' : ''), 'error'); }
       finally { if (valid(state) && state.selectedId === id) { state.detailLoading = false; renderControls(state); renderTable(state); } }
     }
-    function open(state) {
+    function open(state,jobId) {
       if (!valid(state)) return;
-      if (state.dialog) { if (!state.dialog.open) state.dialog.showModal(); parentDialog(true); if (state.groupId === CONTACT_GROUP_ID && state.next != null) { if (state.loadingAll && state.cancelAllLoad) state.resumeContactsLoad = true; else loadAllItems(state); } return; }
+      takeDock(state,jobId);
+      if (state.dialog) { if (!state.dialog.open) state.dialog.showModal(); parentDialog(true); renderServerJobs(state); renderDisableAll(state); if (state.groupId === CONTACT_GROUP_ID && state.next != null) { if (state.loadingAll && state.cancelAllLoad) state.resumeContactsLoad = true; else loadAllItems(state); } return; }
       var dialog = el('dialog', 'avb-dialog'), head = el('header', 'avb-dialog-head'), title = el('div');
       title.append(el('h2', '', 'Ставки и группы объявлений'), el('p', 'avb-muted', state.ctx.account.display_name || 'Аккаунт Avito'));
       var close = button(state, 'Закрыть', 'avb-secondary', function () { dialog.close(); });
-      head.append(title, close);
+      var actions = el('div','avb-dialog-actions');
+      if (state.ctx.serverQueue !== false && typeof state.ctx.readDockJobs === 'function' && typeof state.ctx.restoreDock === 'function') {
+        var fold = button(state,'Свернуть','avb-secondary avb-minimize',function() { minimize(state); });
+        fold.title = 'Свернуть окно, не останавливая серверные очереди';
+        fold.disabled = !!state.busy || !!state.preparingDisable; state.minimizeButton = fold; actions.append(fold);
+      }
+      actions.append(close); head.append(title,actions);
       var status = el('div', 'avb-status'); status.setAttribute('role', 'status'); status.setAttribute('aria-live', 'polite');
       var toolbar = el('section', 'avb-toolbar'), layout = el('div', 'avb-layout'), table = el('div', 'avb-table-wrap'), editor = el('div', 'avb-editor'), controls = el('section', 'avb-controls'), preview = el('section', 'avb-preview'), foot = el('footer', 'avb-dialog-foot');
       var chart = dashboard ? el('section', 'avb-chart-host') : null;
@@ -406,7 +545,12 @@
       foot.append(el('span', 'avb-muted', 'Ставки меняются только после подтверждения. После применения расходы идут по правилам Авито. Конкуренция и прогноз — оценки Авито, не гарантия заявок.'));
       dialog.append(head, status, toolbar, layout, foot); doc.body.append(dialog);
       state.dialog = dialog; state.parts = { status: status, toolbar: toolbar, table: table, controls: controls, preview: preview, chart: chart, groupBars: groupBars, disableHost: disableHost, editor: editor };
-      dialog.addEventListener('close', function () { parentDialog(false); state.cancelPreview = true; state.cancelAllLoad = true; state.resumeContactsLoad = false; if (state.runner) state.runner.cancel(); });
+      dialog.addEventListener('close', function () {
+        if (dialog.open) return;
+        if (!active || active === state || !active.dialog || !active.dialog.open) parentDialog(false);
+        if (state.minimized) return;
+        state.cancelPreview = true; state.cancelAllLoad = true; state.resumeContactsLoad = false; if (state.runner) state.runner.cancel();
+      });
       dialog.showModal(); renderToolbar(state); renderTable(state); renderControls(state); renderPreview(state);
       parentDialog(true);
       if (!state.loaded || state.loading || dashboard && Date.now() - state.loadedAt >= 60000) loadItems(state, false).then(function () { if (valid(state) && dialog.open && !state.selectedId && state.items.length) choose(state, initialItemId(state.items, state.details, state.loadedAt)); });
@@ -617,6 +761,7 @@
     }
     function pendingIds(state) { return state.selected.size ? Array.from(state.selected) : state.selectedId ? [state.selectedId] : []; }
     function renderDisableAll(state) {
+      if (state.minimizeButton) state.minimizeButton.disabled = !!state.busy || !!state.preparingDisable;
       if (!state.parts || !state.parts.disableHost || state.ctx.serverQueue === false) return;
       var host = state.parts.disableHost; host.replaceChildren();
       var baseJobs = (state.jobs || []).filter(function(job) { return job.intent && job.intent.mode === 'base'; });
@@ -696,19 +841,20 @@
         .finally(function() { state.refreshingJobPromotions = false; state.promotionRefreshPromise = null; });
     }
     async function pollJobs(state) {
-      if (!valid(state)) return;
+      if (!valid(state) || state.minimized) return;
       if (state.jobsPromise) return state.jobsPromise;
       if (state.jobsTimer) win.clearTimeout(state.jobsTimer);
       state.jobsPromise = (async function() {
       try { var previous = new Map((state.jobs || []).map(function(job) { return [job.id, job.counts && job.counts.applied || 0]; })), reply = await request(state, '/jobs'); if (!Array.isArray(reply.jobs)) throw Error('Статус очереди не подтверждён.');
         var changed = reply.jobs.some(function(job) { return previous.has(job.id) && (job.counts && job.counts.applied || 0) > previous.get(job.id); }); state.jobs = reply.jobs; state.jobsError = ''; state.jobsCheckedAt = Date.now(); renderSummary(state); renderServerJobs(state);
+        var entry = dock.get(state.key); if (entry && state.minimized) updateDock(entry,reply.jobs,'');
         var terminalKey = reply.jobs.filter(function(job) { return ['complete','partial','blocked','cancelled','expired'].indexOf(job.status) >= 0 && job.counts && job.counts.applied > 0; }).map(function(job) { return job.id + ':' + job.status + ':' + job.counts.applied; }).join('|');
         if (terminalKey && terminalKey !== state.promotionRefreshDone && terminalKey !== state.promotionRefreshKey) { state.promotionRefreshKey = terminalKey; state.promotionRefreshAttempts = 0; }
         refreshJobPromotions(state);
         if (changed && !state.promotionRefreshKey && !state.refreshingJobPromotions && state.dialog && state.dialog.open && !state.busy && !state.loadingAll && Date.now()-(state.lastJobListRefresh||0)>60000) { state.lastJobListRefresh=Date.now(); loadItems(state, false, true, true).then(function(ok) { if (ok && valid(state) && state.next != null) loadAllItems(state); }); }
-      } catch (error) { state.jobsError = 'Не удалось обновить результат. Последний подтверждённый статус сохранён.'; renderServerJobs(state); }
+      } catch (error) { if (valid(state)) { state.jobsError = 'Не удалось обновить результат. Последний подтверждённый статус сохранён.'; renderServerJobs(state); } }
       renderDisableAll(state);
-      if (valid(state) && ((state.jobs||[]).some(function(job){return ['queued','running'].indexOf(job.status)>=0;}) || state.promotionRefreshKey && state.promotionRefreshAttempts < 3 && state.dialog && state.dialog.open)) { state.jobsTimer = win.setTimeout(function () { pollJobs(state); }, state.promotionRefreshKey ? 15000 : 3000); if(state.jobsTimer&&state.jobsTimer.unref)state.jobsTimer.unref(); }
+      if (valid(state) && !state.minimized && ((state.jobs||[]).some(function(job){return ['queued','running'].indexOf(job.status)>=0;}) || state.promotionRefreshKey && state.promotionRefreshAttempts < 3 && state.dialog && state.dialog.open)) { state.jobsTimer = win.setTimeout(function () { pollJobs(state); }, state.promotionRefreshKey ? 15000 : 3000); if(state.jobsTimer&&state.jobsTimer.unref)state.jobsTimer.unref(); }
       }()).finally(function() { state.jobsPromise = null; }); return state.jobsPromise;
     }
     function renderServerJobs(state) {
@@ -720,8 +866,10 @@
       var history = el('details', 'avb-job-history'); history.open = !!state.jobHistoryOpen;
       history.addEventListener('toggle', function() { state.jobHistoryOpen = history.open; });
       history.append(el('summary', '', 'Предыдущие очереди · ' + previous.length));
-      jobs.slice(0,3).forEach(function (job) {
-        var counts = job.counts || {}, row = el('div','avb-server-job'), done = (counts.applied||0)+(counts.rejected||0)+(counts.unknown||0)+(counts.cancelled||0)+(counts.superseded||0), meter = el('progress'); meter.max = job.item_count; meter.value = done;
+      var focus = jobs.find(function(job) { return job.id === state.activeJobId; });
+      var shown = (focus ? [focus] : []).concat(jobs.filter(function(job) { return job !== focus && jobRunning(job); }), previous.slice(0,3));
+      shown.forEach(function (job) {
+        var counts = job.counts || {}, row = el('div','avb-server-job' + (job.id === state.activeJobId ? ' avb-job-focused' : '')), done = (counts.applied||0)+(counts.rejected||0)+(counts.unknown||0)+(counts.cancelled||0)+(counts.superseded||0), meter = el('progress'); meter.max = job.item_count; meter.value = done;
         row.append(el('strong','',({queued:'В очереди',running:'Выполняется на сервере',complete:'Готово',partial:'Частично / заменено новой ставкой',blocked:'Остановлено: проверьте результат',cancelled:'Остановлено',expired:'Срок очереди истёк'})[job.status] || job.status),el('span','','Обработано '+(counts.applied||0)+' / '+job.item_count),meter);
         row.append(el('small','avb-job-counts','Без платного продвижения: '+(counts.unchanged||0)+' · Повторная проверка: '+(counts.retrying||0)+' · Ошибок: '+(counts.rejected||0)+' · Без подтверждения: '+(counts.unknown||0)+' · Не отправлено: '+((counts.cancelled||0)+(counts.superseded||0))+' · Осталось: '+((counts.pending||0)+(counts.preparing||0)+(counts.submitting||0))));
         var created = Date.parse(job.confirmed_at || job.created_at);
@@ -831,6 +979,7 @@
     }
     function renderPreview(state) {
       if (!valid(state) || !state.parts) return;
+      if (state.minimizeButton) state.minimizeButton.disabled = !!state.busy || !!state.preparingDisable;
       var target = state.parts.preview; target.replaceChildren();
       if(state.ctx.serverQueue !== false){
       var draft=state.serverDraft, fresh=!state.preparingDisable&&draft&&draft.fingerprint===JSON.stringify([pendingIds(state),state.form]);
@@ -905,7 +1054,7 @@
         if (valid(state)) { note(state, 'Подтверждено: ' + state.results.filter(function (entry) { return entry.status === 'applied'; }).length + '/' + quotes.length + '. Неотправленные операции не применены. Неопределённый результат проверьте вручную в Авито.'); renderToolbar(state); renderTable(state); renderControls(state); renderPreview(state); }
       }
     }
-    return { mount: mount, clear: clear };
+    return { mount: mount, clear: clear, release: release };
   }
   return { install: install, moneyInput: moneyInput, money: money, actionLabel: actionLabel, offerAt: offerAt, scopeKey: scopeKey, validateForm: validateForm, sameActions: sameActions, effectiveCurrent: effectiveCurrent, averageBids: averageBids, createRunner: createRunner, statValue: statValue, sortItems: sortItems, groupAppearance: groupAppearance, groupContains: groupContains, mergeStatistics: mergeStatistics, CONTACT_GROUP_ID: CONTACT_GROUP_ID };
 }));

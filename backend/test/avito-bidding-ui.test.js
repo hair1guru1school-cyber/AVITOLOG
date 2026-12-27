@@ -616,3 +616,77 @@ test('background page-one refresh started while closed cannot truncate rows if m
   b.host.children[0].children[1].fire('click'); resolveRefresh({ items: [statsAd(1, 3)], next_offset: 99 }); await tick(); await tick();
   assert.equal(b.state.items.length, 2); assert.equal(b.state.next, null); assert.equal(b.state.items[0].statistics.contacts, 2);
 });
+
+// A compact card observes an existing server queue; it must never become a second paid writer.
+function dockHarness() {
+  let timerId = 0, selected = '', subject = 'u1', org = 'org1';
+  const timers = new Map(), b = browser({setTimeout(fn, delay) {
+    if (delay !== 3000 && delay !== 15000) { queueMicrotask(fn); return ++timerId; }
+    const id = ++timerId; timers.set(id,{id,fn,delay}); return id;
+  }});
+  b.win.clearTimeout = id => timers.delete(id);
+  const states = {}, jobs = {}, requests = [], deactivated = new Set(), errors = new Set(), pending = {};
+  function setJobs(account, list) { jobs[account] = list; }
+  function scope(account) { return subject === 'u1' && org === 'org1' && !deactivated.has(account); }
+  function mount(account) {
+    selected = account;
+    const host = new Element('div');
+    const ctx = context({serverQueue:true,key:'u1|org1|'+account,account:{id:account,source:'oauth',display_name:'Name '+account},
+      isCurrent:()=>scope(account)&&selected===account, isDockCurrent:()=>scope(account),
+      readDockJobs:async()=>{requests.push({account,method:'GET',route:'dock/jobs'});if(pending[account])await pending[account];if(errors.has(account))throw Error('network');return {jobs:jobs[account]||[]};},
+      restoreDock:async()=>{if(!scope(account))throw Error('scope');mount(account);},
+      api:async(url,opt)=>{requests.push({account,url,method:(opt&&opt.method)||'GET'});if(url.includes('/jobs?'))return {jobs:jobs[account]||[]};if(url.includes('/items?'))return {items:[],next_offset:null};if(url.includes('/groups?'))return {groups:[],revision:1};return {};}
+    });
+    states[account]=b.api.mount(host,ctx);
+    return states[account];
+  }
+  async function flush(){await tick();await tick();await tick();}
+  async function poll(){let batch=[...timers.values()];timers.clear();for(const t of batch)t.fn();await flush();}
+  function open(account){const s=states[account]||mount(account);clickByText(s.host,'Управлять ставками');return s;}
+  function fold(account){clickByText(states[account].dialog,'Свернуть');}
+  function dock(){return find(b.win.document.body,e=>e.className==='avb-dock');}
+  function cards(){return (dock()&&!dock().hidden?dock().children[0].children:[]);}
+  function card(account,contains){return cards().find(e=>allText(e).includes('Name '+account)&&(!contains||allText(e).includes(contains)));}
+  function restore(account,contains){const node=card(account,contains);assert.ok(node);node.children[0].fire('click');}
+  function dismiss(account,contains){const node=card(account,contains);assert.ok(node);node.children[1].fire('click');}
+  return {...b,states,jobs,requests,timers,errors,pending,setJobs,mount,open,fold,dock,cards,card,restore,dismiss,poll,flush,selectOrg(value){org=value;},logout(){subject='';b.api.clear(true);},revoke(account){deactivated.add(account);}};
+}
+function serverJob(id,done,total,status='running',mode='base') { return {id,status,item_count:total,intent:{mode},counts:{applied:done,pending:total-done}}; }
+test('minimise two accounts, show both real statuses, then restore exact account/job without cancelling', async()=>{
+  const h=dockHarness();h.setJobs('a',[serverJob('a-job',1,10)]);h.setJobs('b',[serverJob('b-job',7,20)]);
+  h.mount('a');await h.flush();h.open('a');await h.flush();h.fold('a');await h.flush();
+  assert.equal(h.states.a.dialog.open,false);assert.equal(h.cards().length,1);assert.match(allText(h.card('a')),/1 \/ 10/);
+  h.mount('b');await h.flush();h.open('b');await h.flush();h.fold('b');await h.flush();
+  assert.ok(h.states.a.disposed);assert.equal(h.cards().length,2);
+  h.setJobs('a',[serverJob('a-job',5,10)]);h.setJobs('b',[serverJob('b-job',20,20,'complete')]);await h.poll();
+  assert.match(allText(h.card('a')),/5 \/ 10/);assert.match(allText(h.card('b')),/20 \/ 20/);assert.match(allText(h.card('b')),/Готово/);
+  h.restore('a');await h.flush();assert.equal(h.states.a.dialog.open,true);assert.equal(h.states.a.activeJobId,'a-job');
+  assert.equal(h.cards().length,1);assert.ok(h.card('b'));assert.equal(h.requests.some(r=>r.method==='POST'),false);
+  h.api.clear(true);assert.equal(h.cards().length,0);
+});
+test('multiple server jobs for one account track separately; dismissing a job never cancels and last dismissal stops polling',async()=>{
+  const h=dockHarness();h.setJobs('a',[serverJob('one',3,11),serverJob('two',4,22,'running','manual')]);h.mount('a');await h.flush();h.open('a');await h.flush();h.fold('a');await h.flush();
+  assert.equal(h.cards().length,2);h.dismiss('a','3 / 11');assert.equal(h.cards().length,1);assert.match(allText(h.card('a')),/4 \/ 22/);
+  h.setJobs('a',[serverJob('one',6,11),serverJob('two',8,22,'running','manual')]);await h.poll();assert.equal(h.cards().length,1);assert.match(allText(h.card('a')),/8 \/ 22/);
+  h.dismiss('a','8 / 22');assert.equal(h.cards().length,0);let before=h.requests.length;await h.poll();assert.equal(h.requests.length,before);
+  // Reopen the account with a real running server queue; it is still visible.
+  h.open('a');await h.flush();assert.equal(h.states.a.dialog.open,true);assert.ok(h.states.a.jobs.some(x=>x.id==='two'&&x.status==='running'));assert.equal(h.requests.some(r=>r.method==='POST'),false);
+  h.api.clear(true);
+});
+test('detached jobs retain confirmed progress on errors and invalidate on logout, scope, or account revocation',async()=>{
+  const h=dockHarness();h.setJobs('a',[serverJob('a-job',4,10)]);h.mount('a');await h.flush();h.open('a');await h.flush();h.fold('a');await h.flush();
+  h.errors.add('a');await h.poll();assert.match(allText(h.card('a')),/4 \/ 10/);assert.match(allText(h.card('a')),/Не обновлено/);
+  h.errors.delete('a');h.setJobs('a',[serverJob('a-job',7,10)]);await h.poll();assert.match(allText(h.card('a')),/7 \/ 10/);assert.doesNotMatch(allText(h.card('a')),/Не обновлено/);
+  h.revoke('a');await h.poll();assert.equal(h.cards().length,0);let before=h.requests.length;await h.poll();assert.equal(h.requests.length,before);
+  h.setJobs('b',[serverJob('b-job',1,11)]);h.mount('b');await h.flush();h.open('b');await h.flush();h.fold('b');await h.flush();assert.equal(h.cards().length,1);
+  const restore=h.card('b').children[0];h.logout();restore.fire('click');await h.flush();assert.equal(h.cards().length,0);assert.equal(h.requests.some(r=>r.method==='POST'),false);
+});
+test('account selection release keeps dock, while account/org reset removes it and ignores late reads',async()=>{
+  const h=dockHarness();h.setJobs('a',[serverJob('a-job',2,10)]);h.mount('a');await h.flush();h.open('a');await h.flush();h.fold('a');await h.flush();let resolve;h.pending.a=new Promise(r=>resolve=r);await h.poll();
+  h.api.release();assert.equal(h.cards().length,1);h.selectOrg('other');h.api.clear(true);resolve();await h.flush();assert.equal(h.cards().length,0);
+  assert.equal(h.requests.some(r=>r.method==='POST'),false);
+});
+test('minimise is blocked during foreground confirmation/preparation; plain close never submits cancellation',async()=>{
+  const h=dockHarness();h.setJobs('a',[serverJob('a-job',2,10)]);h.mount('a');await h.flush();h.open('a');await h.flush();let s=h.states.a;s.busy=true;h.fold('a');assert.equal(s.dialog.open,true);assert.equal(h.cards().length,0);
+  s.busy=false;s.preparingDisable=true;h.fold('a');assert.equal(s.dialog.open,true);s.preparingDisable=false;clickByText(s.dialog,'Закрыть');assert.equal(s.dialog.open,false);assert.equal(h.cards().length,0);assert.equal(h.requests.some(r=>r.method==='POST'),false);h.api.clear(true);
+});
