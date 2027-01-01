@@ -1588,14 +1588,25 @@
     if (!response.ok) { var error = new Error(response.status === 401 ? 'auth_required' : response.status === 403 ? 'agency_forbidden' : 'shared_ads_unavailable'); error.status = response.status; throw error; }
     return response.json();
   }
-  // Private owner diary; the SQL invoker-side authorization and RLS are the security boundary.
+  // Private AVITO diary. Filter on the backend before data reaches the browser; existing RLS is the security boundary.
   window.__avitologReadWorkJournal = async function (month) {
-    var expected = pendingWriteScope();
-    if (!serverOnlyMode || !expected || window.AVITOLOG_KEY_SUFFIX === '_sasha' || backendIdentity().id !== 'aa63f3cd-73bc-40c0-9b5f-ce62f3d28e49' || !/^20[0-9]{2}-(0[1-9]|1[0-2])$/.test(month)) throw new Error('journal_context_unavailable');
-    var response = await authFetch(cfg.url + '/rest/v1/rpc/read_work_journal_v1', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({p_month:month}),signal:AbortSignal.timeout(30000)},expected);
-    if (expected !== pendingWriteScope()) throw new Error('context_changed');
-    if (!response.ok) throw new Error(response.status === 403 ? 'journal_forbidden' : 'journal_unavailable');
-    return response.json();
+    var expected = pendingWriteScope(), owner = 'aa63f3cd-73bc-40c0-9b5f-ce62f3d28e49', organization = cfg.profileOrganizations && cfg.profileOrganizations.fil;
+    if (!serverOnlyMode || !expected || !organization || window.AVITOLOG_KEY_SUFFIX === '_sasha' || backendIdentity().id !== owner || !/^20[0-9]{2}-(0[1-9]|1[0-2])$/.test(month)) throw new Error('journal_context_unavailable');
+    var parts=month.split('-').map(Number), next=new Date(Date.UTC(parts[0],parts[1],1)).toISOString().slice(0,7);
+    var start=month+'-01T00:00:00+03:00', end=next+'-01T00:00:00+03:00', rows=[], offset=0, size=200;
+    var params=new URLSearchParams({select:'id,source,source_id,project,direction,title,result,status,started_at,completed_at,correction_count,elapsed_minutes,active_minutes,updated_at',project:'eq.avitoboss',organization_id:'eq.'+organization,owner_id:'eq.'+owner,or:'(and(completed_at.gte.'+start+',completed_at.lt.'+end+'),and(completed_at.is.null,updated_at.gte.'+start+',updated_at.lt.'+end+'))',order:'updated_at.desc,source.asc,source_id.asc',limit:String(size)});
+    do {
+      params.set('offset',String(offset));
+      var response=await authFetch(cfg.url+'/rest/v1/work_journal_entries?'+params.toString(),{method:'GET',signal:AbortSignal.timeout(30000)},expected);
+      if(expected!==pendingWriteScope())throw new Error('context_changed');
+      if(!response.ok)throw new Error(response.status===403?'journal_forbidden':'journal_unavailable');
+      var batch=await response.json();if(expected!==pendingWriteScope())throw new Error('context_changed');
+      if(!Array.isArray(batch)||batch.length>size||batch.some(function(e){return !e||e.project!=='avitoboss';}))throw new Error('journal_invalid_response');
+      rows=rows.concat(batch);offset+=batch.length;
+      if(batch.length<size)break;
+      if(offset>=20000)throw new Error('journal_month_limit');
+    }while(true);
+    return {schema:'work-journal/v1',month:month,entries:rows.map(function(e){return {id:e.id,source:e.source,sourceId:e.source_id,project:e.project,direction:e.direction,title:e.title,result:e.result,status:e.status,startedAt:e.started_at,completedAt:e.completed_at,correctionCount:e.correction_count,elapsedMinutes:e.elapsed_minutes,activeMinutes:e.active_minutes,updatedAt:e.updated_at};})};
   };
   window.__avitologReadAgencyAds = function () { return agencyAdsRpc('read_agency_ads'); };
   window.__avitologReadAgencyAdsPeriod = async function (period, refresh) {
