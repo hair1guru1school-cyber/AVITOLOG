@@ -580,7 +580,7 @@ test('primary IndexedDB persists only the menu preference record and reloads it'
   assert.strictEqual(harness.api.getState().storageMode, 'indexeddb');
   assert.strictEqual(await harness.api.setTabVisible('ads', false), true);
   const saved = indexedDB.records.get('fil');
-  assert.deepStrictEqual(Object.keys(saved).sort(), ['order', 'profile', 'tabScale', 'visible']);
+  assert.deepStrictEqual(Object.keys(saved).sort(), ['order', 'profile', 'skin', 'tabScale', 'visible']);
   assert.strictEqual(saved.visible.ads, false);
   assert.strictEqual(saved.profile, 'fil');
   const reloaded = await boot({ globals, localStorage });
@@ -856,3 +856,19 @@ test('a late saved size cannot undo an active slider edit', async () => {
 });
 
 
+
+
+test('optional skin is classic for legacy prefs, persists in same per-profile IndexedDB record and reverts', async () => {
+  const indexedDB = indexedDatabase(), options = { globals: { indexedDB } };
+  const h = await boot(options), select = h.document.getElementById('mainMenuSkin');
+  assert.equal(h.api.getState().skin, 'classic'); assert.equal(select.value, 'classic');
+  select.value = 'apple-glass'; select.dispatchEvent(new FakeEvent('change', { bubbles: true })); await settle(h);
+  assert.equal(h.api.getState().skin, 'apple-glass'); assert.equal(indexedDB.records.get('fil').skin, 'apple-glass');
+  await h.api.setTabScale(115); await h.api.setTabVisible('ads', false);
+  const reload = await boot(options); assert.equal(reload.api.getState().skin, 'apple-glass'); assert.equal(reload.api.getState().tabScale, 115); assert.equal(reload.api.getState().visible.ads, false);
+  reload.window.AVITOLOG_USER = 'sasha'; reload.window.AVITOLOG_KEY_SUFFIX = '_sasha'; await reload.api.refreshProfile(); assert.equal(reload.api.getState().skin, 'classic');
+  await reload.api.setSkin('apple-glass'); assert.equal(indexedDB.records.get('sasha').skin, 'apple-glass');
+  await reload.api.setSkin('classic'); assert.equal(indexedDB.records.get('sasha').skin, 'classic'); assert.equal(indexedDB.records.get('fil').skin, 'apple-glass');
+  reload.window.AVITOLOG_USER = 'fil'; reload.window.AVITOLOG_KEY_SUFFIX = ''; await reload.api.refreshProfile(); assert.equal(reload.api.getState().skin, 'apple-glass');
+  await reload.api.setSkin('invalid'); assert.equal(reload.api.getState().skin, 'classic');
+});

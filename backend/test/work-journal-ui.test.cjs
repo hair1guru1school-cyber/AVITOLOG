@@ -19,8 +19,9 @@ test('browser opens exact navigation button; day view, filter, month and owner-o
     window.__avitologReadWorkJournal=async(month)=>({schema:'work-journal/v1',month,entries:month==='2027-01'?[e]:[]});
   },{owner:OWNER,e});
   await page.addScriptTag({content:script});
-  await page.getByRole('button',{name:'📅 ДНЕВНИК'}).click();
+  await page.getByRole('button',{name:'Дневник'}).click();
   await page.getByText('<b>Mock content</b>',{exact:true}).waitFor();
+  assert.equal(await page.locator('#btnWorkJournal').getAttribute('aria-pressed'),'true');
   assert.equal(await page.locator('.wj-entry-title b').count(),0,'text escaped');
   assert.ok((await page.locator('.wj-content').innerText()).includes('н/д'));
   assert.equal(await page.locator('.wj-day').count(),31);
@@ -34,5 +35,6 @@ test('browser opens exact navigation button; day view, filter, month and owner-o
   await page.evaluate(()=>{window.__testUser='manager';window.dispatchEvent(new StorageEvent('storage'));});
   await page.waitForFunction(()=>!document.querySelector('dialog').open && document.getElementById('btnWorkJournal').hidden);
   assert.equal(await page.locator('.wj-entry').count(),0);
+  assert.equal(await page.locator('#btnWorkJournal').getAttribute('aria-pressed'),'false');
  }finally{await browser.close();}
 });
