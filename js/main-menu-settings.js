@@ -44,6 +44,7 @@
     visible: defaultVisibility(),
     order: [],
     tabScale: TAB_SCALE_DEFAULT,
+    skin: 'classic',
     menuOpen: false,
     accountsOpen: false,
     storageMode: 'loading',
@@ -113,8 +114,10 @@
     var visible = normalizeVisibility(value);
     if (!visible) return null;
     var order = value && typeof value === 'object' ? value.order : null;
-    return { visible: visible, order: normalizeOrder(order, fallbackOrder), tabScale: normalizeTabScale(value && value.tabScale) };
+    return { visible: visible, order: normalizeOrder(order, fallbackOrder), tabScale: normalizeTabScale(value && value.tabScale), skin: normalizeSkin(value && value.skin) };
   }
+
+  function normalizeSkin(value) { return value === 'apple-glass' ? value : 'classic'; }
 
   function normalizeTabScale(value) {
     if (typeof value !== 'number' || !isFinite(value)) return TAB_SCALE_DEFAULT;
@@ -125,7 +128,8 @@
     return {
       visible: copyVisibility(value.visible),
       order: normalizeOrder(value.order, []).slice(),
-      tabScale: normalizeTabScale(value.tabScale)
+      tabScale: normalizeTabScale(value.tabScale),
+      skin: normalizeSkin(value.skin)
     };
   }
 
@@ -133,7 +137,8 @@
     return copyPreferences({
       visible: state.visible,
       order: state.order.length ? state.order : currentTopTabOrder(),
-      tabScale: state.tabScale
+      tabScale: state.tabScale,
+      skin: state.skin
     });
   }
 
@@ -218,7 +223,8 @@
         profile: profile,
         visible: snapshot.visible,
         order: snapshot.order,
-        tabScale: snapshot.tabScale
+        tabScale: snapshot.tabScale,
+        skin: snapshot.skin
       }));
       return true;
     } catch (error) {
@@ -342,7 +348,8 @@
             profile: profile,
             visible: snapshot.visible,
             order: snapshot.order,
-            tabScale: snapshot.tabScale
+            tabScale: snapshot.tabScale,
+            skin: snapshot.skin
           });
           transaction.oncomplete = function () { finish(); };
           transaction.onerror = function () { finish(new Error('indexeddb_write_failed')); };
@@ -424,6 +431,20 @@
     return queuePersist(state.profile, preferenceSnapshot(), state.mutationVersion);
   }
 
+  function applySkin() {
+    var select = document.getElementById('mainMenuSkin');
+    if (select) select.value = state.skin;
+    if (window.AVITOLOG_NAV_SKIN) window.AVITOLOG_NAV_SKIN.apply(state.skin);
+  }
+
+  function setSkin(value) {
+    ensureProfile();
+    var next = normalizeSkin(value);
+    if (next !== state.skin) { state.skin = next; state.mutationVersion += 1; }
+    applySkin();
+    return queuePersist(state.profile, preferenceSnapshot(), state.mutationVersion);
+  }
+
   function syncActiveButtons() {
     var row = document.getElementById('analyticsTopRow');
     var accountButton = document.getElementById('btnAvitoAccounts');
@@ -470,6 +491,7 @@
     if (state.visible.accounts === false && state.accountsOpen) closeAccounts();
     syncCheckboxes();
     applyTabScale();
+    applySkin();
     syncActiveButtons();
   }
 
@@ -677,6 +699,7 @@
       state.visible = defaultVisibility();
       state.order = currentTopTabOrder();
       state.tabScale = TAB_SCALE_DEFAULT;
+      state.skin = 'classic';
       state.mutationVersion = 0;
       applyVisibility();
     }
@@ -691,6 +714,7 @@
       if (state.mutationVersion === startMutation && result.preferences) {
         state.visible = result.preferences.visible;
         state.tabScale = result.preferences.tabScale;
+        state.skin = result.preferences.skin;
         applyStoredOrder(result.preferences.order);
         applyVisibility();
       }
@@ -716,6 +740,7 @@
       visible: copyVisibility(state.visible),
       order: state.order.slice(),
       tabScale: state.tabScale,
+      skin: state.skin,
       menuOpen: state.menuOpen,
       accountsOpen: state.accountsOpen,
       storageMode: state.storageMode,
@@ -811,6 +836,17 @@
     scaleReset.addEventListener('click', function () { setTabScale(TAB_SCALE_DEFAULT); });
     scale.appendChild(scaleReset);
     menu.appendChild(scale);
+    var skins = element('section', 'mainMenuSkins', 'main-menu-skins');
+    var skinLabel = element('label', '', 'main-menu-skin-label', 'Скины');
+    skinLabel.setAttribute('for', 'mainMenuSkin');
+    skins.appendChild(skinLabel);
+    var skinSelect = element('select', 'mainMenuSkin', 'main-menu-skin-select');
+    [['classic','Классический'],['apple-glass','Apple Glass']].forEach(function (pair) { var item = element('option', '', '', pair[1]); item.value = pair[0]; skinSelect.appendChild(item); });
+    skinSelect.value = state.skin;
+    skinSelect.addEventListener('change', function () { setSkin(skinSelect.value); });
+    skins.appendChild(skinSelect);
+    skins.appendChild(element('p', '', 'main-menu-settings-note', 'Apple Glass — единая графика, мягкие скругления, компактная панель.'));
+    menu.appendChild(skins);
     var list = element('fieldset', '', 'main-menu-settings-list');
     list.setAttribute('aria-label', 'Видимые разделы');
     TAB_DEFINITIONS.forEach(function (tab) {
@@ -931,6 +967,7 @@
     refreshProfile: refreshProfile,
     setTabVisible: setTabVisible,
     setTabScale: setTabScale,
+    setSkin: setSkin,
     getState: getState
   };
 
