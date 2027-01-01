@@ -1588,6 +1588,15 @@
     if (!response.ok) { var error = new Error(response.status === 401 ? 'auth_required' : response.status === 403 ? 'agency_forbidden' : 'shared_ads_unavailable'); error.status = response.status; throw error; }
     return response.json();
   }
+  // Private owner diary; the SQL invoker-side authorization and RLS are the security boundary.
+  window.__avitologReadWorkJournal = async function (month) {
+    var expected = pendingWriteScope();
+    if (!serverOnlyMode || !expected || window.AVITOLOG_KEY_SUFFIX === '_sasha' || backendIdentity().id !== 'aa63f3cd-73bc-40c0-9b5f-ce62f3d28e49' || !/^20[0-9]{2}-(0[1-9]|1[0-2])$/.test(month)) throw new Error('journal_context_unavailable');
+    var response = await authFetch(cfg.url + '/rest/v1/rpc/read_work_journal_v1', {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({p_month:month}),signal:AbortSignal.timeout(30000)},expected);
+    if (expected !== pendingWriteScope()) throw new Error('context_changed');
+    if (!response.ok) throw new Error(response.status === 403 ? 'journal_forbidden' : 'journal_unavailable');
+    return response.json();
+  };
   window.__avitologReadAgencyAds = function () { return agencyAdsRpc('read_agency_ads'); };
   window.__avitologReadAgencyAdsPeriod = async function (period, refresh) {
     if (!initialSyncReady) throw new Error('initial_sync_pending');
