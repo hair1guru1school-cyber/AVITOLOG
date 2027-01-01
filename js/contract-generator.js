@@ -2603,9 +2603,10 @@
         if (typeof rememberServiceTermForExport === 'function') await rememberServiceTermForExport(exportData);
         if (typeof rememberClientDataForExport === 'function') await rememberClientDataForExport(exportData);
         var appendixResult = null;
+        var appendixBlob = null;
         if (exportDocs && exportDocs.appendix) {
           var appendixHtml = await inlineExportImages(exportDocs.appendix);
-          var appendixBlob = await htmlToPdfBlob(appendixHtml, appendixName);
+          appendixBlob = await htmlToPdfBlob(appendixHtml, appendixName);
           appendixResult = await driveUploadBlob(appendixName, appendixBlob, 'application/pdf', ctx.folderId);
         }
         setPdfDownloadReady(null);
@@ -2615,6 +2616,20 @@
           st.innerHTML = '✓ PDF сохранены в папку клиента' +
             (contractLink ? ' · <a href="' + contractLink + '" target="_blank" rel="noopener" style="color:#7cf5ff;text-decoration:underline">Договор</a>' : '') +
             (appendixLink ? ' · <a href="' + appendixLink + '" target="_blank" rel="noopener" style="color:#7cf5ff;text-decoration:underline">Приложение</a>' : '');
+          if (contractResult && appendixResult && contractBlob && appendixBlob) {
+            var downloadBoth = document.createElement('button');
+            downloadBoth.type = 'button';
+            downloadBoth.className = 'contract-toolbar-btn contract-btn-savew';
+            downloadBoth.style.cssText = 'display:inline-flex;align-items:center;justify-content:center;vertical-align:middle;margin-left:7px;padding:2px 6px;min-width:0;width:auto;line-height:1.15;border-radius:5px;font-size:10px;white-space:nowrap';
+            downloadBoth.textContent = '⬇ Скачать';
+            downloadBoth.title = 'Скачать сохранённые договор и приложение (2 PDF)';
+            downloadBoth.setAttribute('aria-label', 'Скачать договор и приложение в PDF');
+            downloadBoth.addEventListener('click', function() {
+              triggerBlobDownload(contractBlob, contractName);
+              triggerBlobDownload(appendixBlob, appendixName);
+            });
+            st.appendChild(downloadBoth);
+          }
         }
       } catch (e) {
         setPdfDownloadReady(null);
