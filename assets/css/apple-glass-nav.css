@@ -16,3 +16,7 @@ body.day-mode #analyticsTopRow[data-nav-skin="apple-glass"],html[data-theme="lig
 #analyticsTopRow[data-nav-skin="apple-glass"] .apple-nav-label{pointer-events:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 @media(max-width:768px){#analyticsTopRow[data-nav-skin="apple-glass"]{gap:5px;padding:6px!important;border-radius:15px}#analyticsTopRow[data-nav-skin="apple-glass"]>.btn-projects{min-width:56px!important;min-height:44px!important;height:auto!important;padding:5px 9px!important;border-radius:12px!important;flex-direction:column;gap:3px!important;font-size:10px!important}#analyticsTopRow[data-nav-skin="apple-glass"] .apple-nav-icon{width:18px;height:18px}}
 @media(prefers-reduced-motion:reduce){#analyticsTopRow[data-nav-skin="apple-glass"]>.btn-projects{transition:none}}
+
+/* Match the two icon-only utility controls next to each other. */
+#analyticsTopRow[data-nav-skin="apple-glass"]>#btnWorkJournal,#analyticsTopRow[data-nav-skin="apple-glass"]>#btnAvitoProtection{min-width:calc(42px * var(--main-menu-tab-scale,1))!important;width:calc(42px * var(--main-menu-tab-scale,1))!important;padding:0!important}
+@media(max-width:768px){#analyticsTopRow[data-nav-skin="apple-glass"]>#btnWorkJournal,#analyticsTopRow[data-nav-skin="apple-glass"]>#btnAvitoProtection{min-width:44px!important;width:44px!important;height:44px!important}}

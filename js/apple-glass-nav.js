@@ -8,7 +8,7 @@
     btnAvitoAccounts: ['Аккаунты','M7 4h10a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2z M9 15h6 M12 8a2 2 0 1 0 0 4 2 2 0 1 0 0-4'],
     btnAssets: ['Касса','M5 5h13a2 2 0 0 1 2 2v12H5a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2z M20 10h-6a2 2 0 0 0 0 4h6 M15 12h.1'],
     btnTasks: ['Задачи','M8 5h11v15H5V5h3 M9 3h6v4H9z M8 11l1.5 1.5L12 10 M14 11h2 M8 16l1.5 1.5L12 15 M14 16h2'],
-    btnWorkJournal: ['Дневник','M4 7h16v14H4z M4 11h16 M8 4v6 M16 4v6 M8 15h2 M14 15h2 M8 18h2'],
+    btnWorkJournal: ['Дневник','M7 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z M8 8h9 M8 12h9 M8 16h6 M3 7h4 M3 12h4 M3 17h4'],
     btnAds: ['ADS','M3 10v5h4l10 4V6L7 10z M7 15l2 5h3 M20 9l2-1 M20 15l2 1'],
     btnAvitoProtection: ['Антискрутка','M12 3 20 6v6c0 4.5-3.3 7.2-8 9-4.7-1.8-8-4.5-8-9V6z M8.5 12l2.5 2.5 4.5-5'],
     btnStrategy: ['Стратегия','M12 3 21 12 12 21 3 12z M12 7v5l3 3'],
@@ -22,9 +22,13 @@
     svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('aria-hidden','true');svg.setAttribute('focusable','false');svg.setAttribute('class','apple-nav-icon');
     path.setAttribute('d',config[1]);path.setAttribute('fill','none');path.setAttribute('stroke','currentColor');path.setAttribute('stroke-width','1.65');path.setAttribute('stroke-linecap','round');path.setAttribute('stroke-linejoin','round');svg.appendChild(path);
     var label=document.createElement('span');label.className='apple-nav-label';label.textContent=config[0];
-    if(!button.getAttribute('aria-label'))button.setAttribute('aria-label',config[0]);button.replaceChildren(svg,label);
+    if(!button.getAttribute('aria-label'))button.setAttribute('aria-label',config[0]);
+    if(button.id==='btnWorkJournal'||button.id==='btnAvitoProtection')button.replaceChildren(svg);else button.replaceChildren(svg,label);
   }
-  function refresh(){if(!row)return;Array.from(row.children).forEach(function(button){
+  function refresh(){if(!row)return;
+    var shield=row.querySelector('#btnAvitoProtection'),journal=row.querySelector('#btnWorkJournal');
+    if(shield&&journal&&shield.nextElementSibling!==journal)row.insertBefore(journal,shield.nextSibling);
+    Array.from(row.children).forEach(function(button){
     if(selected==='apple-glass')decorate(button);
     else if(originals.has(button)){var saved=originals.get(button);button.replaceChildren.apply(button,saved.children);if(saved.aria===null)button.removeAttribute('aria-label');else button.setAttribute('aria-label',saved.aria);originals.delete(button);}
   });}

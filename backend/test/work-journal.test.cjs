@@ -27,7 +27,7 @@ test('unknown time and corrections stay unknown; explicit zero counts as known',
 });
 test('actual entry point loads journal hidden, guarded backend and no browser storage',()=>{
  const html=fs.readFileSync(path.join(base,'index.html'),'utf8');
- assert.match(html,/<button[^>]+id="btnWorkJournal" hidden>📅 ДНЕВНИК<\/button>/);
+ assert.match(html,/<button[^>]+aria-label="Дневник"[^>]+id="btnWorkJournal" hidden><svg[^>]+>[\s\S]*?<\/svg><\/button>/);
  assert.match(html,/js\/work-journal\.js\?v=20270102/);
  assert.match(html,/assets\/css\/work-journal\.css\?v=20270102/);
  const backend=fs.readFileSync(path.join(base,'js/backend-sync.js'),'utf8');

@@ -103,7 +103,7 @@
     }catch(e){if(!dialog.open||!canOpen()||g!==generation)return;state='error';}
     render();
   }
-  function clear(){generation++;entries=[];if(root)root.replaceChildren();if(identityCheck!==null){clearInterval(identityCheck);identityCheck=null;} if(button)button.classList.remove('is-on');}
+  function clear(){generation++;entries=[];if(root)root.replaceChildren();if(identityCheck!==null){clearInterval(identityCheck);identityCheck=null;} if(button){button.classList.remove('is-on');button.setAttribute('aria-pressed','false');}}
   function close(){clear();if(dialog&&dialog.open)dialog.close();}
   function open(){
     if(!canOpen())return;
@@ -115,7 +115,7 @@
     }
     if(dialog.open)return;
     month=dayKey(new Date()).slice(0,7);selected=dayKey(new Date());project='';direction='';
-    dialog.showModal();button.classList.add('is-on');identityCheck=setInterval(function(){if(!canOpen())close();},350);load();
+    dialog.showModal();button.classList.add('is-on');button.setAttribute('aria-pressed','true');identityCheck=setInterval(function(){if(!canOpen())close();},350);load();
   }
   function refreshVisibility(){if(button){button.hidden=!canOpen();if(button.hidden&&dialog&&dialog.open)close();}}
   if(button){button.addEventListener('click',open);refreshVisibility();document.addEventListener('avitolog:backend-remote-applied',refreshVisibility);window.addEventListener('storage',refreshVisibility);setInterval(refreshVisibility,2000);}
