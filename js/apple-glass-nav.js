@@ -32,7 +32,7 @@
     if(selected==='apple-glass')decorate(button);
     else if(originals.has(button)){var saved=originals.get(button);button.replaceChildren.apply(button,saved.children);if(saved.aria===null)button.removeAttribute('aria-label');else button.setAttribute('aria-label',saved.aria);originals.delete(button);}
   });}
-  function apply(value){selected=value==='apple-glass'?value:'classic';var next=document.getElementById('analyticsTopRow');if(!next)return;
+  function apply(value){selected=value==='apple-glass'?value:'classic';document.documentElement.dataset.appSkin=selected;document.dispatchEvent(new CustomEvent('avitolog:skin-changed',{detail:selected}));var next=document.getElementById('analyticsTopRow');if(!next)return;
     if(row!==next){if(observer)observer.disconnect();row=next;observer=new MutationObserver(refresh);observer.observe(row,{childList:true});}
     row.dataset.navSkin=selected;refresh();
   }
